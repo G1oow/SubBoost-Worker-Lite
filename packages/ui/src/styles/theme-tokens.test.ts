@@ -130,3 +130,50 @@ describe("opaque chrome", () => {
     }
   });
 });
+
+describe("light card boundary", () => {
+  function relativeLuminance(hex: string): number {
+    const value = Number.parseInt(hex.slice(1), 16);
+    const channel = (raw: number) => {
+      const normalized = raw / 255;
+      return normalized <= 0.03928
+        ? normalized / 12.92
+        : ((normalized + 0.055) / 1.055) ** 2.4;
+    };
+    return (
+      0.2126 * channel((value >> 16) & 255) +
+      0.7152 * channel((value >> 8) & 255) +
+      0.0722 * channel(value & 255)
+    );
+  }
+
+  function contrastRatio(foreground: string, background: string): number {
+    const [lighter, darker] = [relativeLuminance(foreground), relativeLuminance(background)].sort(
+      (a, b) => b - a
+    );
+    return (lighter + 0.05) / (darker + 0.05);
+  }
+
+  it("keeps the light card border visibly separated from the card surface", () => {
+    // 浅色卡片曾是 #e2e8f2 描边 + 白底，对比度只有 1.23；在多显示器 / 低亮度下
+    // 卡片边界几乎消失。这里守住「描边 vs 卡片底色」的最低对比度。
+    const lightStart = themeCss.search(/\[data-theme="light"\]/u);
+    expect(lightStart).toBeGreaterThanOrEqual(0);
+    const lightBlock = themeCss.slice(lightStart);
+    const border = /--card-border:\s*(#[0-9a-f]{6});/iu.exec(lightBlock)?.[1];
+    const surface = /--surface:\s*(#[0-9a-f]{6});/iu.exec(lightBlock)?.[1] ?? "#ffffff";
+    expect(border, "浅色主题缺少 --card-border").toBeTruthy();
+    expect(contrastRatio(border as string, surface)).toBeGreaterThanOrEqual(1.35);
+  });
+
+  it("keeps the light page darker than the white card surface", () => {
+    // 卡片底色从页面里“浮”出来，不能只靠描边：原来的 #f6f8fc 页面与白卡
+    // 对比度只有 1.06，整页看着像一块白板。这里守住页面/卡片的最低分离度。
+    const lightStart = themeCss.search(/\[data-theme="light"\]/u);
+    const lightBlock = themeCss.slice(lightStart);
+    const page = /--page:\s*(#[0-9a-f]{6});/iu.exec(lightBlock)?.[1];
+    const surface = /--surface:\s*(#[0-9a-f]{6});/iu.exec(lightBlock)?.[1] ?? "#ffffff";
+    expect(page, "浅色主题缺少 --page").toBeTruthy();
+    expect(contrastRatio(page as string, surface)).toBeGreaterThanOrEqual(1.1);
+  });
+});

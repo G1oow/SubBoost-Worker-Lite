@@ -8,7 +8,7 @@ export const DEFAULT_THEME: ThemeName = "dark";
 export const SYSTEM_THEME_QUERY = "(prefers-color-scheme: light)";
 export const THEME_META_COLORS: Record<ThemeName, string> = {
   dark: SUBBOOST_THEME_COLOR,
-  light: "#F6F8FC",
+  light: "#EEF2F8",
 };
 
 export function parseTheme(value: unknown): ThemeName | null {

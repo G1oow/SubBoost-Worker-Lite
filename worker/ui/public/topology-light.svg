@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice" fill="none">
+  <style>
+    .topology-base {
+      stroke: #2563eb;
+      stroke-opacity: 0.13;
+      stroke-width: 1.1;
+    }
+    .topology-flow {
+      stroke: #2563eb;
+      stroke-opacity: 0.46;
+      stroke-width: 1.7;
+      stroke-linecap: round;
+      stroke-dasharray: 36 320;
+      animation: topologyFlow 18s linear infinite;
+    }
+    .topology-flow.flow-2 { animation-delay: -4.5s; }
+    .topology-flow.flow-3 { animation-delay: -9s; }
+    .topology-flow.flow-4 { animation-delay: -13.5s; }
+    .topology-flow.flow-5 { animation-delay: -7s; }
+    .topology-node {
+      fill: #1d4ed8;
+      fill-opacity: 0.5;
+      animation: topologyNode 7s ease-in-out infinite alternate;
+    }
+    .topology-node.node-2 { animation-delay: -2s; }
+    .topology-node.node-3 { animation-delay: -4s; }
+    .topology-node.node-4 { animation-delay: -1s; }
+    .topology-node.node-5 { animation-delay: -5s; }
+    @keyframes topologyFlow {
+      to { stroke-dashoffset: -356; }
+    }
+    @keyframes topologyNode {
+      from { opacity: 0.35; }
+      to { opacity: 0.9; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .topology-flow, .topology-node { animation: none; }
+    }
+  </style>
+  <g class="topology-base">
+    <path d="M-100 650C260 610 470 470 780 450S1280 360 1700 330" />
+    <path d="M-100 760C270 700 500 560 820 530S1320 470 1700 430" />
+    <path d="M-100 540C300 520 570 410 860 380S1340 270 1700 240" />
+    <path d="M-100 860C330 790 600 660 900 610S1360 560 1700 530" />
+    <path d="M-100 430C300 420 610 330 940 300S1360 200 1700 170" />
+  </g>
+  <g>
+    <path class="topology-flow flow-1" d="M-100 650C260 610 470 470 780 450S1280 360 1700 330" />
+    <path class="topology-flow flow-2" d="M-100 760C270 700 500 560 820 530S1320 470 1700 430" />
+    <path class="topology-flow flow-3" d="M-100 540C300 520 570 410 860 380S1340 270 1700 240" />
+    <path class="topology-flow flow-4" d="M-100 860C330 790 600 660 900 610S1360 560 1700 530" />
+    <path class="topology-flow flow-5" d="M-100 430C300 420 610 330 940 300S1360 200 1700 170" />
+  </g>
+  <g>
+    <circle class="topology-node node-1" cx="800" cy="450" r="2.8" />
+    <circle class="topology-node node-2" cx="1150" cy="400" r="2.2" />
+    <circle class="topology-node node-3" cx="400" cy="590" r="2.2" />
+    <circle class="topology-node node-4" cx="1350" cy="360" r="2" />
+    <circle class="topology-node node-5" cx="940" cy="370" r="1.8" />
+  </g>
+</svg>

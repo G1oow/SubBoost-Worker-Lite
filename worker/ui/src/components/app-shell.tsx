@@ -1,5 +1,5 @@
 import * as React from "react";
-import { LogOut, Moon, RefreshCw, Sun } from "lucide-react";
+import { LogOut, Moon, RefreshCw, Sun, Waves } from "lucide-react";
 import { Icon } from "@subboost/ui/components/ui/icon";
 import { BrandMark } from "@subboost/ui/components/ui/brand-mark";
 import { Button } from "@subboost/ui/components/ui/button";
@@ -10,9 +10,11 @@ import { cn } from "@subboost/ui/lib/utils";
 import { applyTheme, getCurrentTheme, persistTheme, type ThemeName } from "@subboost/ui/theme/theme";
 import { useScrollHeaderPinned } from "../lib/scroll-header";
 import { prefersReducedMotion } from "../lib/view-transition";
+import { readTopologyPreference, writeTopologyPreference } from "../lib/topology-preference";
 import { REPOSITORY_URL } from "../lib/docs-links";
 import type { UpdateNotice } from "../lib/update-notice";
 import { VersionBadge } from "./version-badge";
+import { TopologyBackground } from "./topology-background";
 
 export type AppNavItem = {
   id: string;
@@ -113,15 +115,19 @@ type HeaderActionsProps = {
   onRefresh?: (() => void) | undefined;
   refreshing: boolean;
   onLogout?: (() => void) | undefined;
+  topologyEnabled: boolean;
+  onToggleTopology: () => void;
 };
 
-/** 刷新 / 主题 / 退出。窄屏降级成图标按钮，桌面才显示带文字的那版 */
+/** 刷新 / 拓扑背景 / 主题 / 退出。窄屏降级成图标按钮，桌面才显示带文字的那版 */
 function HeaderActions({
   theme,
   onToggleTheme,
   onRefresh,
   refreshing,
   onLogout,
+  topologyEnabled,
+  onToggleTopology,
 }: HeaderActionsProps) {
   return (
     <div className="flex shrink-0 items-center gap-1 sm:gap-2">
@@ -149,6 +155,15 @@ function HeaderActions({
           </LoadingButton>
         </>
       ) : null}
+      <IconButton
+        label={topologyEnabled ? "关闭拓扑背景" : "开启拓扑背景"}
+        variant="ghost"
+        aria-pressed={topologyEnabled}
+        onClick={onToggleTopology}
+        className={cn("min-h-9 min-w-9", topologyEnabled && "text-primary-400")}
+      >
+        <Icon icon={Waves} />
+      </IconButton>
       <IconButton
         label={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
         variant="ghost"
@@ -198,6 +213,15 @@ export function AppShell({
   const [theme, setTheme] = React.useState<ThemeName>(() => getCurrentTheme());
   /** 滚过阈值后切到吸顶工具条（订阅细节见 lib/scroll-header.ts） */
   const pinnedHeader = useScrollHeaderPinned();
+  const [topologyEnabled, setTopologyEnabled] = React.useState<boolean>(() =>
+    readTopologyPreference()
+  );
+
+  const toggleTopology = () => {
+    const next = !topologyEnabled;
+    setTopologyEnabled(next);
+    writeTopologyPreference(next);
+  };
 
   const toggleTheme = () => {
     const next: ThemeName = theme === "dark" ? "light" : "dark";
@@ -254,11 +278,14 @@ export function AppShell({
       onRefresh={onRefresh}
       refreshing={refreshing}
       onLogout={onLogout}
+      topologyEnabled={topologyEnabled}
+      onToggleTopology={toggleTopology}
     />
   );
 
   return (
     <div className="min-h-dvh bg-page text-fg">
+      {topologyEnabled ? <TopologyBackground /> : null}
       {/*
         页头本身仍然是"页面最上面的一块普通内容"：不 sticky、不加底板、不加分隔线，
         随页面一起滚走，永不遮挡正文。
@@ -270,7 +297,7 @@ export function AppShell({
         - 第一行：品牌 + 标题 + 版本徽章，右侧是刷新 / 主题 / 退出；
         - 第二行：页面切换胶囊独占一行（比挤在页头里更好点，命中面积更大）。
       */}
-      <header>
+      <header className="relative z-10">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 py-2.5 sm:gap-4 sm:px-6 sm:py-3">
           <HeaderBrand
             title={title}
@@ -356,14 +383,14 @@ export function AppShell({
       ) : null}
 
       {/* 底部 tab 栏是 fixed 的，主区域必须留出等高的下内边距，否则最后一张卡被挡住 */}
-      <main className="mx-auto max-w-6xl px-3 pb-28 pt-4 sm:px-6 sm:pb-6 sm:pt-6">
+      <main className="relative z-10 mx-auto max-w-6xl px-3 pb-28 pt-4 sm:px-6 sm:pb-6 sm:pt-6">
         {/* key 换页时重新挂载，触发一次 pageIn 入场；动画只动 opacity */}
         <div key={activeNav ?? "page"} className={cn("page-content animate-page-in space-y-4 sm:space-y-6")}>
           {children}
         </div>
       </main>
 
-      <footer className="mx-auto max-w-6xl px-4 pb-24 text-center text-xs text-fg-35 sm:px-6 sm:pb-8">
+      <footer className="relative z-10 mx-auto max-w-6xl px-4 pb-24 text-center text-xs text-fg-35 sm:px-6 sm:pb-8">
         SubBoost Lite · Cloudflare Workers + KV
       </footer>
 
