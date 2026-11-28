@@ -1,6 +1,6 @@
 {
   "name": "subboost-worker-lite",
-  "version": "1.6.3",
+  "version": "1.7.0",
   "license": "AGPL-3.0-only",
   "private": true,
   "engines": {
@@ -31,6 +31,7 @@
     "check:ui-consistency": "node scripts/check-ui-consistency.cjs packages worker",
     "check:repo-hygiene": "node scripts/check-repo-hygiene.cjs",
     "check:version": "node scripts/check-version.cjs",
+    "geo:build": "node scripts/build-ip-country-data.cjs",
     "version:set": "node scripts/check-version.cjs --set",
     "worker:dev": "npm --workspace @subboost/worker run dev",
     "worker:dev:ui": "npm --workspace @subboost/worker run dev:ui",

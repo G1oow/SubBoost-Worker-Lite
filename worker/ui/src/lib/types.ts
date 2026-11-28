@@ -120,6 +120,8 @@ export type NodeSummary = {
   type: string;
   server?: string;
   port?: number;
+  /** 内置 IP 库判定出的两位国家/地区码；域名与 IPv6 节点没有该字段 */
+  country?: string;
   renamed: boolean;
   /** 名字是谁改的：手动逐节点改名，还是命名模板 */
   renameSource?: "manual" | "template";

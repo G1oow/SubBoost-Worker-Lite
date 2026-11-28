@@ -1,4 +1,5 @@
 import { makeUniqueName } from "./subscription/node-source-state";
+import { zhCountryName } from "./country-names-zh";
 
 export const DEFAULT_NODE_NAME_TEMPLATE = "[{tag}]{name}";
 
@@ -37,7 +38,16 @@ export const NODE_NAME_TEMPLATE_VARIABLES = [
   "port",
   "sourceName",
   "flag",
+  "region",
 ] as const;
+
+/**
+ * IPv4 → 两位国家/地区码的查表函数；查不到返回空串。
+ *
+ * 结构化声明而不是从 `./geo/ip-country` 导入类型：那个模块带着 1MB 的离线库，
+ * 一旦被这里 import，管理端 SPA 也会把它打进产物。数据只由 Worker 侧注入。
+ */
+export type NodeIpCountryLookup = (ip: string) => string;
 
 export type NodeNameTemplateVariable = (typeof NODE_NAME_TEMPLATE_VARIABLES)[number];
 
@@ -108,10 +118,13 @@ export function regionCodeToFlag(code: string): string {
 }
 
 /**
- * 从节点名里取地区国旗。
+ * 从节点名里取地区国旗——`{flag}` 的**兜底**来源。
  *
  * 顺序：名字里已有的国旗 emoji 优先；没有就找独立的两位地区码并换算成国旗。
  * 两者都没有则置空——`{flag}` 取不到值时不硬编造，界面上会提示该变量为空。
+ *
+ * 正常情况下 `{flag}` 先查 IP 归属地（见 `resolveNodeFlag`），只有 IP 查不到
+ * （域名、IPv6、保留地址）才落到这里。
  */
 export function extractNodeFlag(name: string): string {
   const value = name.trim();
@@ -121,6 +134,62 @@ export function extractNodeFlag(name: string): string {
   const code = REGION_CODE_PATTERN.exec(value);
   if (!code) return "";
   return regionCodeToFlag(code[1]);
+}
+
+/**
+ * 从节点名里取两位地区码：国旗 emoji 先换算回字母，其次找独立的两位码。
+ *
+ * `{region}` 的中文名需要「码」而不是「emoji」，所以单独提供这个函数；
+ * `extractNodeFlag` 仍保留原来的 emoji 直出行为，避免动到既有输出。
+ */
+export function extractNodeRegionCode(name: string): string {
+  const value = name.trim();
+  if (!value) return "";
+  const emoji = FLAG_EMOJI_PATTERN.exec(value);
+  if (emoji) {
+    const letters = [...emoji[0]]
+      .map((letter) => String.fromCharCode((letter.codePointAt(0) ?? 0) - 0x1f1e6 + 65))
+      .join("");
+    if (REGION_CODE_ONLY_PATTERN.test(letters)) return letters;
+  }
+  const code = REGION_CODE_PATTERN.exec(value);
+  return code ? code[1].toUpperCase() : "";
+}
+
+/** IP 库给出的国家码，规范成大写两位码；取不到或格式不对返回空串 */
+function countryCodeFromIp(ip: string, lookupIpCountry?: NodeIpCountryLookup): string {
+  if (!lookupIpCountry || !ip) return "";
+  const code = (lookupIpCountry(ip) ?? "").trim().toUpperCase();
+  return REGION_CODE_ONLY_PATTERN.test(code) ? code : "";
+}
+
+/**
+ * `{flag}` 的取值顺序：先按 IP 查离线国家/地区库，查不到再退回节点名推断。
+ *
+ * 为什么不反过来（先看名字）：机场会在名字里写字面地区码（`US`、`HK`），
+ * 但那常常是营销标签而不是落地机房；IP 库是实测归属，优先它更可信，
+ * 而名字推断保留为兜底，让域名节点和 IPv6 节点的行为不退化。
+ */
+export function resolveNodeFlag(
+  params: { ip: string; name: string },
+  lookupIpCountry?: NodeIpCountryLookup
+): string {
+  const fromIp = regionCodeToFlag(countryCodeFromIp(params.ip, lookupIpCountry));
+  return fromIp || extractNodeFlag(params.name);
+}
+
+/**
+ * `{region}`：把地区码翻成中文地区名，取值顺序与 `{flag}` 完全一致。
+ *
+ * 两者共用同一套「先 IP 后名字」的判定，只是为了输出形态不同（emoji / 中文）而分开；
+ * 表里没有的码位返回空串，界面会按「变量取不到值」提示，而不是印出一个英文码。
+ */
+export function resolveNodeRegion(
+  params: { ip: string; name: string },
+  lookupIpCountry?: NodeIpCountryLookup
+): string {
+  const code = countryCodeFromIp(params.ip, lookupIpCountry) || extractNodeRegionCode(params.name);
+  return zhCountryName(code);
 }
 
 /**
@@ -155,22 +224,28 @@ function extractPort(port: unknown): string {
  *
  * `sourceName` 来自源记录而非节点：生成时按源传进来，所以同一个节点在不同源里
  * 会得到不同的 `{sourceName}`——这正是它和 `{name}` 的区别。
+ *
+ * `lookupIpCountry` 由调用方注入（Worker 传离线库、管理端预览传接口带回的国家码），
+ * 不传时 `{flag}` 退化为纯名字推断。
  */
 export function nodeNameTemplateValues(
   node: unknown,
-  sourceName?: string
+  sourceName?: string,
+  lookupIpCountry?: NodeIpCountryLookup
 ): NodeNameTemplateValues {
   const record = (node ?? {}) as Record<string, unknown>;
   const server = readString(record, "server");
   const originName = readString(record, "name");
+  const ip = extractNodeIp(server);
   return {
     name: originName,
     protocol: readString(record, "type").trim(),
-    ip: extractNodeIp(server),
+    ip,
     server: server.trim(),
     port: extractPort(record.port),
     sourceName: typeof sourceName === "string" ? sourceName.trim() : "",
-    flag: extractNodeFlag(originName),
+    flag: resolveNodeFlag({ ip, name: originName }, lookupIpCountry),
+    region: resolveNodeRegion({ ip, name: originName }, lookupIpCountry),
   };
 }
 
@@ -183,9 +258,10 @@ export function nodeNameTemplateValues(
 export function renderNodeNameTemplate(
   node: unknown,
   template: string | undefined,
-  sourceName?: string
+  sourceName?: string,
+  lookupIpCountry?: NodeIpCountryLookup
 ): NodeNameTemplateRender {
-  const values = nodeNameTemplateValues(node, sourceName);
+  const values = nodeNameTemplateValues(node, sourceName, lookupIpCountry);
   const origin = values.name;
   const raw = typeof template === "string" ? template.trim() : "";
   if (!raw) return { name: origin, missing: [], applied: false };
@@ -238,7 +314,8 @@ export function validateNodeNameTemplate(value: unknown): NodeNameTemplateValida
  * 对一个源的整批节点套用模板，并对**被模板改过名的节点**做源内去重。
  *
  * `reserved` 是已被占用的名字（典型是逐节点手动改名），模板产物不会顶掉它们；
- * `sourceName` 供 `{sourceName}` 使用，按源传入（同一个节点在不同源里取值不同）。
+ * `sourceName` 供 `{sourceName}` 使用，按源传入（同一个节点在不同源里取值不同）；
+ * `lookupIpCountry` 供 `{flag}` 使用，由调用方注入（见 `nodeNameTemplateValues`）。
  * 没被模板改动的节点保持原名，即使重名也不加后缀。
  */
 export function applyNodeNameTemplate<T>(
@@ -246,7 +323,8 @@ export function applyNodeNameTemplate<T>(
   template: string | undefined,
   keyOf: (node: T) => string,
   reserved?: Iterable<string>,
-  sourceName?: string
+  sourceName?: string,
+  lookupIpCountry?: NodeIpCountryLookup
 ): { nodes: T[]; hits: Map<string, NodeNameTemplateHit>; hitCount: number } {
   const hits = new Map<string, NodeNameTemplateHit>();
   const raw = typeof template === "string" ? template.trim() : "";
@@ -255,7 +333,7 @@ export function applyNodeNameTemplate<T>(
   const usedNames = new Set<string>(reserved ?? []);
   const renders = nodes.map((node) => ({
     node,
-    render: renderNodeNameTemplate(node, raw, sourceName),
+    render: renderNodeNameTemplate(node, raw, sourceName, lookupIpCountry),
   }));
   // 先占位未被模板改动的名字，避免模板产物「抢走」别人的原名
   for (const { render } of renders) {
