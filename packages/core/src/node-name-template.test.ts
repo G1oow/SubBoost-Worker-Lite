@@ -7,6 +7,8 @@ import {
   nodeNameTemplateValues,
   regionCodeToFlag,
   renderNodeNameTemplate,
+  resolveNodeFlag,
+  resolveNodeRegion,
   validateNodeNameTemplate,
 } from "./node-name-template";
 
@@ -45,6 +47,7 @@ describe("extractNodeIp", () => {
 
   it("rejects values that merely contain a colon", () => {
     expect(extractNodeIp("example.org:443")).toBe("");
+    expect(extractNodeIp("dead:beef")).toBe("");
   });
 });
 
@@ -186,6 +189,21 @@ describe("applyNodeNameTemplate", () => {
       after: "A",
       missing: ["ip"],
       applied: false,
+    });
+  });
+
+  it("keeps the original node object when the deduped name equals its own name", () => {
+    const first = node({ name: "vless" });
+    const second = node({ name: "vless (2)" });
+    const result = applyNodeNameTemplate([first, second], "{protocol}", keyOf);
+    // 第一个节点的产物与原名相同、不算改名；第二个补完重名后缀正好等于它自己的原名
+    expect(result.nodes[0]).toBe(first);
+    expect(result.nodes[1]).toBe(second);
+    expect(result.hits.get("vless (2)")).toEqual({
+      before: "vless (2)",
+      after: "vless (2)",
+      missing: [],
+      applied: true,
     });
   });
 });
@@ -354,5 +372,21 @@ describe("{region} 输出中文地区名", () => {
     expect(extractNodeRegionCode("JP 东京 01")).toBe("JP");
     expect(extractNodeRegionCode("东京 01")).toBe("");
     expect(extractNodeRegionCode("")).toBe("");
+  });
+
+  it("ignores a lookup that returns nothing usable", () => {
+    // 数据源异常时查表可能返回 undefined / 小写 / 非两位码，都不该让模板抛错
+    const broken = () => undefined as unknown as string;
+    expect(resolveNodeFlag({ ip: "198.51.100.10", name: "HK 香港 01" }, broken)).toBe("🇭🇰");
+    expect(resolveNodeRegion({ ip: "198.51.100.10", name: "HK 香港 01" }, broken)).toBe("香港");
+
+    const lower = () => "jp";
+    expect(resolveNodeRegion({ ip: "198.51.100.10", name: "" }, lower)).toBe("日本");
+    expect(resolveNodeRegion({ ip: "198.51.100.10", name: "" }, () => "JPN")).toBe("");
+  });
+
+  it("treats a missing node object as empty values", () => {
+    expect(nodeNameTemplateValues(undefined)).toMatchObject({ name: "", ip: "", region: "", flag: "" });
+    expect(renderNodeNameTemplate(null, "{region}{name}").name).toBe("");
   });
 });
