@@ -224,6 +224,13 @@ gh release create "v$version" --target $sha --title "v$version — 一句话主�
 
 发布完成后在回复里给出 Release 链接，方便直接核对。
 
+## 分支规范
+
+- 仓库远端只保留 `dev` 与 `main` 两个分支：日常改动直接提交到 `dev`，验证通过后合入 `main`；
+  合入 `main` 视为发布，按「发布公告（大版本强制）」处理。
+- 不再新开功能、修复、文档等远端分支。每个远端分支的 push / PR 都会重复触发 GitHub Actions CI，
+  浪费额度；需要隔离时用本地临时分支，用完即删，不要推送。
+
 ## 提交规范
 
 - 提交信息用中文，采用 Conventional Commits 前缀：`feat:`、`fix:`、`refactor:`、`docs:`、`test:`、`chore:`。
