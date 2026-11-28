@@ -14,6 +14,7 @@ import { readTopologyPreference, writeTopologyPreference } from "../lib/topology
 import { REPOSITORY_URL } from "../lib/docs-links";
 import type { UpdateNotice } from "../lib/update-notice";
 import { VersionBadge } from "./version-badge";
+import { ChangelogDialogButton } from "./changelog-dialog";
 import { TopologyBackground } from "./topology-background";
 
 export type AppNavItem = {
@@ -99,7 +100,9 @@ function HeaderBrand({
         {compact ? (
           <span className="max-w-[10rem] truncate text-sm font-semibold text-fg">{title}</span>
         ) : (
-          <h1 className="truncate text-base font-semibold text-fg sm:text-lg">{title}</h1>
+          <h1 className="hidden truncate text-base font-semibold text-fg sm:block sm:text-lg">
+            {title}
+          </h1>
         )}
         {!compact && version ? (
           <VersionBadge version={version} update={updateNotice} onDismiss={onDismissUpdate} />
@@ -111,6 +114,8 @@ function HeaderBrand({
 
 type HeaderActionsProps = {
   theme: ThemeName;
+  /** 只用来在更新日志里标出「当前版本」 */
+  version: string;
   onToggleTheme: () => void;
   onRefresh?: (() => void) | undefined;
   refreshing: boolean;
@@ -119,7 +124,12 @@ type HeaderActionsProps = {
   onToggleTopology: () => void;
 };
 
-/** 刷新 / 拓扑背景 / 主题 / 退出。窄屏降级成图标按钮，桌面才显示带文字的那版 */
+/**
+ * 刷新 / 更新日志 / 拓扑背景 / 主题 / 退出。
+ *
+ * 刷新与退出在窄屏降级成图标按钮、桌面才显示带文字的那版；
+ * 更新日志入口则是**始终只有图标**——它是顺手看一眼前言的信息，不配占一行文字的位置。
+ */
 function HeaderActions({
   theme,
   onToggleTheme,
@@ -127,6 +137,7 @@ function HeaderActions({
   refreshing,
   onLogout,
   topologyEnabled,
+  version,
   onToggleTopology,
 }: HeaderActionsProps) {
   return (
@@ -155,6 +166,7 @@ function HeaderActions({
           </LoadingButton>
         </>
       ) : null}
+      <ChangelogDialogButton currentVersion={version} />
       <IconButton
         label={topologyEnabled ? "关闭拓扑背景" : "开启拓扑背景"}
         variant="ghost"
@@ -273,6 +285,7 @@ export function AppShell({
 
   const actions = (
     <HeaderActions
+      version={version}
       theme={theme}
       onToggleTheme={toggleTheme}
       onRefresh={onRefresh}
@@ -293,8 +306,10 @@ export function AppShell({
         常驻的顶部控制交给下面的吸顶工具条：它只在滚过阈值后才浮现，
         所以"页头盖住内容"和"滚动时按钮全消失"这两个问题不会同时出现。
 
-        结构保持原样，位置不动：
-        - 第一行：品牌 + 标题 + 版本徽章，右侧是刷新 / 主题 / 退出；
+        结构与位置保持原样，只调整窄屏的信息取舍：
+        - 第一行：品牌标记 + 标题 + 版本徽章，右侧是刷新 / 更新日志 / 拓扑背景 / 主题 / 退出；
+          标题与版本徽章都只在 ≥sm 显示——375px 下一行要放五个操作图标，
+          再留标题只会把它挤成「SubBoo…」，所以窄屏只留可点的品牌标记；
         - 第二行：页面切换胶囊独占一行（比挤在页头里更好点，命中面积更大）。
       */}
       <header className="relative z-10">
@@ -359,7 +374,9 @@ export function AppShell({
               className="flex shrink-0 items-center gap-2 rounded-full py-1 pl-1 pr-2 transition-colors hover:bg-ink/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
             >
               <BrandMark className="h-7 w-7 shrink-0 shadow-(--btn-primary-shadow)" />
-              <span className="max-w-[10rem] truncate text-sm font-semibold text-fg">{title}</span>
+              <span className="hidden max-w-[10rem] truncate text-sm font-semibold text-fg sm:inline">
+                {title}
+              </span>
             </button>
 
             {/* 桌面保留完整的页面切换胶囊：滚动到长列表中间时导航仍然可用；窄屏交给底部 tab 栏 */}

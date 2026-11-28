@@ -138,8 +138,34 @@ describe("app shell on narrow screens", () => {
     expect(html).toContain('aria-label="立即刷新"');
     expect(html).toContain('aria-label="退出登录"');
     expect(html).toContain("hidden sm:inline-flex");
-    // 版本徽章在窄屏隐藏，把横向空间留给标题
+    // 版本徽章在窄屏隐藏；标题同样只在 ≥sm 显示，窄屏把整行让给操作图标
     expect(html).toContain("hidden shrink-0 rounded-full");
+  });
+
+  it("keeps only the clickable logo on phones and reveals the title from sm up", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(
+        AppShell,
+        {
+          title: "SubBoost Lite",
+          version: APP_VERSION,
+          onLogout: () => {},
+          navItems,
+          activeNav: "dashboard",
+          onNavigate: () => {},
+          onRefresh: () => {},
+        },
+        React.createElement("p", null, "content")
+      )
+    );
+
+    // 375px 下一行要放五个操作图标，标题留着只会被挤成「SubBoo…」
+    const heading = /<h1[^>]*>/u.exec(html)?.[0] ?? "";
+    expect(heading).not.toBe("");
+    expect(heading, "标题在窄屏应隐藏").toContain("hidden");
+    expect(heading, "标题从 sm 起恢复").toContain("sm:block");
+    // 品牌信息由可点的 logo 承担：它仍然是通往仓库的链接，读屏能念出目标
+    expect(html).toContain('aria-label="在 GitHub 上打开 SubBoost Worker Lite 仓库"');
   });
 
   it("reserves space so the fixed tab bar does not cover the last card", () => {
