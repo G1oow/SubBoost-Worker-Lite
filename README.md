@@ -16,7 +16,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Cloudflare%20Workers%20%2B%20KV-4B5563?style=flat-square" alt="平台：Cloudflare Workers + KV">
-  <img src="https://img.shields.io/badge/version-1.7.0-F59E0B?style=flat-square" alt="Version 1.7.0">
+  <img src="https://img.shields.io/badge/version-1.8.0-F59E0B?style=flat-square" alt="Version 1.8.0">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-22C55E?style=flat-square" alt="License: AGPL-3.0-only"></a>
   <img src="https://img.shields.io/badge/Node-%3E%3D22.23.4-3776AB?style=flat-square" alt="Node 版本要求">
 </p>
@@ -48,7 +48,7 @@
 - **出站抓取防护**：抓取上游前校验协议与地址，拦截私网与保留网段，重定向逐跳复核（默认上限 3 跳、超时 15 秒、单次最大 10 MB）。
 - **边缘防护与限流**：管理 API 使用 `ADMIN_TOKEN` Bearer 鉴权并支持按 IP 固定窗口限流（默认 60 秒 60 次）；全站输出 HSTS、CSP 与 `X-Content-Type-Options: nosniff` 等安全响应头。
 - **定时预热缓存**：内置 Cron `0 */12 * * *` 每 12 小时自动刷新上游并写入 KV，客户端请求多数直接命中缓存并支持 `ETag` / `304`。
-- **界面与更新感知**：管理端支持深色 / 浅色主题与拓扑流动背景切换，页头自动比对仓库主干版本并在有新版本时提示。
+- **界面与更新感知**：管理端支持深色 / 浅色主题与拓扑流动背景切换，页头自动比对仓库主干版本并在有新版本时提示；刷新按钮右侧的「更新日志」图标点开是更新日志弹窗，按版本列出各次发布里用户可见的改动，并可跳转对应的 GitHub 发布页。
 
 ## 架构与数据流
 
