@@ -26,6 +26,10 @@
     --solid-label-bg: var(--color-blue-500);
     --page-glow: radial-gradient(ellipse at top, rgba(99, 102, 241, 0.15) 0%, transparent 50%);
     --page-pattern: none;
+    /* 拓扑流动背景：点线颜色由 public/topology-*.svg 承担，
+       这里只保留与主题联动的环境光和整体透明度。 */
+    --topology-glow: color-mix(in oklab, var(--color-indigo-500) 13%, transparent);
+    --topology-image-opacity: 0.92;
     /* 仪表板背景光斑：用 radial-gradient 画出柔边，避免 blur 滤镜把绘制面积撑大 */
     --glow-primary: color-mix(in oklab, var(--color-primary-500) 15%, transparent);
     --glow-indigo: color-mix(in oklab, var(--color-indigo-500) 10%, transparent);
@@ -308,14 +312,16 @@
   }
 
   [data-theme="light"] {
-    --page: #f6f8fc;
-    --page-alt: #f6f8fc;
+    --page: #eef2f8;
+    --page-alt: #eef2f8;
     --foreground: #0f172a;
     --solid-label-fg: #fff;
     --solid-label-bg: #2563eb;
     --page-glow: radial-gradient(640px 240px at 46% 0%, rgba(37, 99, 235, 0.14), transparent 72%),
       radial-gradient(460px 220px at 62% 6%, rgba(16, 185, 129, 0.1), transparent 70%);
     --page-pattern: radial-gradient(rgba(37, 99, 235, 0.14) 1px, transparent 1.3px);
+    --topology-glow: color-mix(in oklab, var(--color-blue-500) 10%, transparent);
+    --topology-image-opacity: 0.88;
     /* 白底上琥珀色的可见度低，浓度比深色块高一档，否则光斑几乎看不见 */
     --glow-warning: color-mix(in oklab, var(--color-amber-500) 26%, transparent);
     --surface: #fff;
@@ -324,13 +330,15 @@
     --surface-popover: rgba(255, 255, 255, 0.98);
     /* 卡片质感：不透明白面上用中性描边 + 极轻的顶部内高光，
        阴影保留一点蓝色调以呼应品牌色，但不再承担层次的全部责任。 */
-    --card-border: #e2e8f2;
-    --card-border-hover: #cbd6e8;
+    --card-border: #d3dce9;
+    --card-border-hover: #b8c7db;
     --card-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.9);
-    --surface-shadow: var(--card-highlight), 0 1px 2px rgba(15, 23, 42, 0.05),
-      0 10px 24px -12px rgba(15, 23, 42, 0.14);
-    --card-shadow-hover: var(--card-highlight), 0 2px 4px rgba(15, 23, 42, 0.06),
-      0 18px 36px -16px rgba(37, 99, 235, 0.24);
+    --surface-shadow: var(--card-highlight), 0 1px 2px rgba(15, 23, 42, 0.06),
+      0 6px 14px -8px rgba(15, 23, 42, 0.12),
+      0 18px 40px -20px rgba(15, 23, 42, 0.22);
+    --card-shadow-hover: var(--card-highlight), 0 2px 4px rgba(15, 23, 42, 0.08),
+      0 10px 22px -12px rgba(15, 23, 42, 0.16),
+      0 28px 56px -24px rgba(37, 99, 235, 0.30);
     --glass-shadow: var(--surface-shadow);
     --popover-shadow: 0 20px 40px -16px rgba(15, 23, 42, 0.28);
     /* 同深色主题：实心白、零 alpha。浅色主题下黑色页头会让整页前景色失效 */
@@ -386,7 +394,7 @@
     --heading-to: #0f172a;
     --border-default: color-mix(in oklab, #1e3a6e 10%, transparent);
     --selection-bg: rgba(37, 99, 235, 0.18);
-    --scrollbar-track: #f6f8fc;
+    --scrollbar-track: #eef2f8;
     --scrollbar-thumb: #cbd5e1;
     --scrollbar-thumb-hover: #94a3b8;
     --custom-scrollbar-thumb: rgba(37, 99, 235, 0.3);
@@ -467,7 +475,7 @@
     --color-primary-700: #1d4ed8;
     --color-primary-800: #1e40af;
     --color-primary-900: #1e3a8a;
-    --color-dark: #f6f8fc;
+    --color-dark: #eef2f8;
     --color-dark-50: #fff;
     --color-dark-100: #fff;
     --color-dark-200: #eef2f8;

@@ -195,6 +195,36 @@
     @apply opacity-100;
   }
 
+  /*
+   * 拓扑流动背景：固定装饰层，不参与布局、不接收指针事件。
+   * 线条在 public/topology-*.svg 内部跑 dash 动画；这里不叠 blur、不做位移动画，
+   * 避免把覆盖范围内的正文带进同一个合成层。
+   */
+  .topology-background {
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    overflow: hidden;
+    pointer-events: none;
+    background: radial-gradient(
+      1000px 520px at 50% -12%,
+      var(--topology-glow),
+      transparent 66%
+    );
+    -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 58%, transparent 100%);
+    mask-image: linear-gradient(to bottom, #000 0%, #000 58%, transparent 100%);
+  }
+
+  .topology-background__image {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    opacity: var(--topology-image-opacity);
+    user-select: none;
+  }
+
   /* 渐变文字 */
   .text-gradient {
     @apply bg-gradient-to-r from-heading-from via-heading-from to-heading-to bg-clip-text text-transparent;
