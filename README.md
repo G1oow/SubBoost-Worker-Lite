@@ -1,14 +1,17 @@
 <!-- markdownlint-disable MD033 MD041 -->
 <p align="center">
-  <img src="./docs/assets/logo.svg" width="96" alt="SubBoost 图标">
+  <img src="./docs/assets/logo.svg" width="88" alt="SubBoost 图标">
 </p>
 
 <h1 align="center">SubBoost Worker Lite</h1>
 
-<p align="center">把多个上游订阅与手动节点聚合成一条 Clash/Mihomo 链接，只跑在 Cloudflare Workers 与 Workers KV 上，不需要服务器、数据库或容器。</p>
+<p align="center">
+  将多个上游订阅与手动节点聚合成一条 Clash / Mihomo 链接。<br>
+  仅运行在 Cloudflare Workers 与 Workers KV 上，无需服务器、数据库或容器。
+</p>
 
 <p align="center">
-  <a href="./README.en.md">English</a> | <a href="./README.md">简体中文</a>
+  <a href="./README.en.md">English</a> · <a href="./README.md">简体中文</a>
 </p>
 
 <p align="center">
@@ -17,187 +20,256 @@
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-22C55E?style=flat-square" alt="License: AGPL-3.0-only"></a>
   <img src="https://img.shields.io/badge/Node-%3E%3D22.23.4-3776AB?style=flat-square" alt="Node 版本要求">
 </p>
+
+<p align="center">
+  <a href="#核心特性">核心特性</a> ·
+  <a href="#架构与数据流">架构与数据流</a> ·
+  <a href="#部署到-cloudflare">部署指南</a> ·
+  <a href="#订阅交付方式">订阅交付</a> ·
+  <a href="#本地开发">本地开发</a> ·
+  <a href="#延伸文档">延伸文档</a>
+</p>
 <!-- markdownlint-enable MD033 MD041 -->
 
-**SubBoost Worker Lite** 是 [SubBoost](https://github.com/SubBoost/subboost) 的精简部署形态。订阅源与手动节点存放在 Workers KV 中，对外只暴露一条 Clash/Mihomo 订阅链接：自己一个人用，也只维护这一个 URL，不需要服务器、数据库或容器。
+**SubBoost Worker Lite** 是 [SubBoost](https://github.com/SubBoost/subboost) 的精简无服务器部署形态。所有逻辑打包在单个 Cloudflare Worker 中，状态与缓存存放在 Workers KV；管理端 SPA 内置在同域下，适合个人或小团队长期自托管，只需要维护一条对外订阅地址。
 
-## 核心亮点
+## 核心特性
 
-| 亮点 | 为什么重要 |
-| --- | --- |
-| 一条链接交付全部节点 | 多个上游订阅与手动节点合并后统一去重（`packages/core` 的 `dedupeParsedNodes`），客户端只填一个订阅地址 |
-| 不需要服务器、数据库或容器 | 逻辑全在同一个 Worker 里，状态放 Workers KV；Cron `0 */12 * * *` 提前抓取上游，订阅请求多数直接命中 KV 里的缓存 |
-| 落库字段静态加密 | 订阅 token 等字段以 AES-256-GCM 加密，密钥由 `ENCRYPTION_KEY` 经 HKDF-SHA256 派生 |
-| 抓取上游有防护 | 协议与凭据校验、私网网段拦截、重定向逐跳复核（默认上限 3 跳、超时 15 秒、单次最多 10 MB） |
-| 交付形态可选 | 明文 YAML、age 密文（`?format=age`、`age-armor`）、客户端深链（`?target=`），或 8 字符短链 `/s/<code>` |
-| 管理端就在 Worker 里 | token 保护的 SPA：源与订阅管理、刷新状态；分流组、链式代理、规则与规则集可视化编辑，也能直接改 JSON |
-| 版本更新提示 | 页头版本徽章会比对仓库主干上的版本，有新版本时点红点；点 Logo 直达 GitHub 仓库 |
+### 聚合、清洗与节点编排
 
-## 架构
+- **多源合并与去重**：统一聚合多个远程订阅与手动节点，由 `@subboost/core` 自动解析常见协议（SS / SSR / VMess / VLESS / Trojan / Hysteria / Hysteria2 / TUIC / WireGuard / Snell / AnyTLS 等）并跨源去重。
+- **订阅源绑定模式**：每条订阅可绑定全部启用源或指定子集；删除上游源后绑定范围自动收敛，不会意外放宽为全量节点。
+- **节点命名模板与地区识别**：支持源级命名模板变量 `{name}`、`{protocol}`、`{ip}`、`{server}`、`{port}`、`{sourceName}`、`{flag}`、`{region}`；其中 `{flag}` 与中文 `{region}` 由 Worker 内置离线 IPv4 地区库查询补齐，并支持单节点覆写改名。
+- **可视化生成配置**：内置 SPA 提供 **概览 / 上游源 / 订阅链接 / 刷新状态 / 生成配置** 五个视图。生成配置支持分流规则与自定义域名、拖拽式节点排序画布（支持交换落点与位置锁定）、链式代理编排，以及实时联动校验的高级 JSON 编辑。
 
-```text
-        ┌──────────────┐                          ┌──────────────────┐
-        │ Clash/Mihomo │                          │ Admin SPA        │
-        │ client       │                          │ worker/dist      │
-        └──────┬───────┘                          └────────┬─────────┘
-               │ GET /sub/<token>                          │ /api/* + Bearer token
-               │ ?format= | ?target=                       │
-               ▼                                           ▼
-┌──────────────┬───────────────────────────────────────────┬─────────┐
-│ Cloudflare Worker · worker/src                                     │
-│ ADMIN_TOKEN auth · refresh · Clash/Mihomo YAML output              │
-│ API: cache-control no-store · subscription: private, no-cache      │
-└──────────────┬───────────────────────────────────────────┬─────────┘
-               │ read / write                              │ fetch upstream
-               ▼                                           ▼
-┌──────────────┬───────────┐          ┌────────────────────┬───────┐
-│ Workers KV · SUBBOOST_KV │          │ Upstream subscriptions     │
-│ AES-256-GCM at rest      │          │ SSRF checks · 3 redirects  │
-└──────────────▲───────────┘          └────────────────────────────┘
-               │ write
-┌──────────────┴─────────┐
-│ Cron 0 */12 * * *      │
-└────────────────────────┘
-```
+### 安全与零运维运行
 
-客户端不直接访问上游：Worker 抓取并合并结果写入 KV，`/sub/<token>` 从这份缓存返回。
+- **KV 静态加密**：订阅 token 与上游凭据等敏感字段以 AES-256-GCM 加密存储，密钥由 `ENCRYPTION_KEY` 经 HKDF-SHA256 派生。
+- **出站抓取防护**：抓取上游前校验协议与地址，拦截私网与保留网段，重定向逐跳复核（默认上限 3 跳、超时 15 秒、单次最大 10 MB）。
+- **边缘防护与限流**：管理 API 使用 `ADMIN_TOKEN` Bearer 鉴权并支持按 IP 固定窗口限流（默认 60 秒 60 次）；全站输出 HSTS、CSP 与 `X-Content-Type-Options: nosniff` 等安全响应头。
+- **定时预热缓存**：内置 Cron `0 */12 * * *` 每 12 小时自动刷新上游并写入 KV，客户端请求多数直接命中缓存并支持 `ETag` / `304`。
+- **界面与更新感知**：管理端支持深色 / 浅色主题与拓扑流动背景切换，页头自动比对仓库主干版本并在有新版本时提示。
 
-## 使用示例
-
-同一条订阅有五种取法，`/sub/<token>` 与短链 `/s/<code>` 行为完全一致：
-
-| 请求 | 返回 |
-| --- | --- |
-| `GET /sub/<token>` | Clash/Mihomo YAML，带 ETag，支持 304 |
-| `GET /sub/<token>?format=age` | age v1 二进制密文 |
-| `GET /sub/<token>?format=age-armor` | 同上，改为 ASCII armor 文本 |
-| `GET /sub/<token>?target=<app>` | 浏览器打开时返回可点击的导入页；其他请求 302 到客户端深链 |
-| `GET /s/<code>` | 8 字符短链，输出与原链接一致 |
-
-`<app>` 可取 `clash`、`mihomo`、`stash`、`shadowrocket`、`singbox`、`v2rayng`、`hiddify`：
+## 架构与数据流
 
 ```text
-https://<your-worker>/sub/<token>?target=clash
+        ┌──────────────────┐                      ┌──────────────────────┐
+        │  Clash / Mihomo  │                      │      Admin SPA       │
+        │      Client      │                      │     worker/dist      │
+        └────────┬─────────┘                      └──────────┬───────────┘
+                 │ GET /sub/<token>                          │ /api/* + Bearer token
+                 │ GET /s/<code>                             │ 60 req / 60s per IP
+                 │ ?format= | ?target=                       │
+                 ▼                                           ▼
+┌────────────────────────────────────────────────────────────────────────┐
+│                    Cloudflare Worker · worker/src                      │
+│  ADMIN_TOKEN Auth · Rate Limit · SSRF Safe Fetch · YAML / age Output   │
+│  API: Cache-Control no-store · Sub: private, no-cache + ETag / 304     │
+└────────────────┬───────────────────────────────────────────┬───────────┘
+                 │ read / write                              │ fetch upstream
+                 ▼                                           ▼
+┌─────────────────────────────────┐          ┌───────────────────────────┐
+│     Workers KV · SUBBOOST_KV    │          │  Upstream Subscriptions   │
+│     AES-256-GCM at rest         │          │  SSRF checks · <= 3 hops  │
+└────────────────▲────────────────┘          └───────────────────────────┘
+                 │ write (pre-warm cache)
+┌────────────────┴────────────────┐
+│       Cron: 0 */12 * * *        │
+└─────────────────────────────────┘
 ```
 
-服务端只校验一次订阅是否存在，不再生成 YAML。带 `target` 的链接在浏览器里打开时返回一张极简的导入页：主按钮就是对应 App 的深链（点击这一下有用户手势，浏览器才会放行），下面是可直接复制的明文订阅地址和其余客户端的入口；非浏览器请求（订阅客户端、`curl`）仍然 302 到同一份深链，行为不变。深链里的订阅地址会自动去掉 `target`，未知的 `target` 会被忽略、按普通订阅请求返回 YAML。管理端页面上的「一键导入」按钮不经过这里——它直接把客户端 scheme 写进 `<a href>`。微信、QQ 等应用内浏览器通常会拦截自定义 scheme，拉不起来时改用复制链接。
+客户端不会直接访问上游机场或订阅源：由 Worker 定时或按需抓取、清洗并生成配置后写入 KV，`/sub/<token>` 与 `/s/<code>` 直接从缓存交付。
 
-age 交付需要先在 Worker 上配 `AGE_RECIPIENT`（`age1…` 收件公钥），拉到的密文只有持有对应私钥的人能解开；完整步骤、密钥管理与解密流程见 [docs/age-encryption.md](./docs/age-encryption.md)。
+## 部署到 Cloudflare
 
-## 快速安装
+以下三种方式最终都会落到同一个由 `SUBBOOST_KV` 支撑的 Worker 上，任选一种即可。
 
-三条路线最终都落在同一个由 `SUBBOOST_KV` 支撑的 Worker 上，选一条即可。
+### 方式一：Fork + Workers Builds（推荐）
 
-### 方式 A：fork 本仓库后在 Cloudflare 绑定 GitHub 仓库
+适合长期使用、希望方便跟随上游更新的场景：在你的 Fork 仓库点一次 **Sync fork** 即可触发 Cloudflare 自动重建并重新部署，已有 KV 数据与 Secret 均会保留。
 
-希望推送即自动重新部署时用这条。
+1. 将本仓库 Fork 到你的 GitHub 账号。
+2. 在 Cloudflare Dashboard 进入 **Workers & Pages → Create → Import a repository**，选择你的 Fork，Production branch 填 `main`。
+3. 保持 **Root directory** 为 `/`，**Build command** 留空（安装依赖时的 `prepare` 会自动构建管理端），**Deploy command** 填写：
+   ```bash
+   npm run deploy
+   ```
+4. 部署完成后，按下方 [环境变量与密钥配置](#环境变量与密钥配置) 添加 `ADMIN_TOKEN` 与 `ENCRYPTION_KEY` 两个 Secret。
 
-1. 把本仓库 fork 到你自己的 GitHub 账号。
-2. Cloudflare 控制台：Workers & Pages → Create → Import a repository，选择你 fork 的仓库，Production branch 填 `main`。
-3. Root directory 保持 `/`，Build command 留空（安装依赖时 `prepare` 会构建管理端）。Deploy command 填 `npm run deploy`。
-4. 按下方「配置」添加两个 Secret。之后每次推送 `main` 都会重新构建并部署。
-
-`npm run deploy` 会调用 `node scripts/deploy-worker.cjs`：按标题复用或新建 `SUBBOOST_KV`，把真实 id 注入临时配置后部署。不要换成裸的 `npx wrangler deploy` —— 仓库里的 `wrangler.jsonc` 只保留 KV id 占位符，直接部署会报错。
-
-### 方式 B：一键部署按钮
+### 方式二：一键部署按钮
 
 <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/G1oow/SubBoost-Worker-Lite"><img src="https://deploy.workers.cloudflare.com/button" alt="Deploy to Cloudflare" height="32"></a>
 
-Cloudflare 会把本仓库复制到你自己的 GitHub 账号下，按仓库的 `wrangler.jsonc` 创建 Worker 与 KV 绑定。部署完成后按下方「配置」补两个 Secret。
+1. 点击按钮并授权 GitHub，Cloudflare 会将仓库复制一份到你的账号下新建仓库，并按 `wrangler.jsonc` 自动创建 Worker 与 `SUBBOOST_KV`。
+2. 部署完成后，按下方 [环境变量与密钥配置](#环境变量与密钥配置) 添加 `ADMIN_TOKEN` 与 `ENCRYPTION_KEY` 两个 Secret。
 
-### 方式 C：本机命令部署
+> [!NOTE]
+> 一键部署创建的是独立副本仓库，**不会**自动跟随上游仓库更新，也没有 GitHub 的 **Sync fork** 按钮；如需持续升级新版本，优先使用方式一。
+
+### 方式三：本机命令行部署
+
+需要本机已安装 Node.js（见 `.nvmrc`）并登录 Cloudflare：
 
 ```bash
 npx wrangler login
-ADMIN_TOKEN=<32 位以上随机串> ENCRYPTION_KEY=<32 位以上随机串> npm run worker:deploy
+
+# Linux / macOS
+ADMIN_TOKEN="$(node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))")" \
+ENCRYPTION_KEY="$(node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))")" \
+npm run worker:deploy
 ```
 
-PowerShell 下先设置 `$env:ADMIN_TOKEN` 与 `$env:ENCRYPTION_KEY`，再执行 `npm run worker:deploy`。脚本会拒绝占位值或过短的密钥，按标题复用或新建 `SUBBOOST_KV`，把真实 id 注入临时配置，上传两个 Secret 后部署；仓库里的 `wrangler.jsonc` 始终保留占位符 id。
+```powershell
+# Windows PowerShell
+$env:ADMIN_TOKEN = node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"
+$env:ENCRYPTION_KEY = node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"
+npm run worker:deploy
+```
 
-方式 A、B 需要手工添加的两个 Secret，都可以用同一条命令生成：
+> [!IMPORTANT]
+> 请始终通过 `npm run deploy` 或 `npm run worker:deploy` 部署，**不要直接运行 `npx wrangler deploy`**。
+> 仓库中的 `wrangler.jsonc` 刻意只保留占位符 `REPLACE_WITH_KV_NAMESPACE_ID`；部署脚本会自动按标题复用或新建 `SUBBOOST_KV`，将真实 ID 注入临时配置并在部署后立即清理，防止资源标识进入版本库。
+
+> [!TIP]
+> Cloudflare Workers Free 计划单请求 CPU 约 10 ms，节点数较多时现场生成配置可能触达上限；建议日常依赖 Cron 预生成缓存，或使用 Workers Paid 计划。
+
+## 环境变量与密钥配置
+
+在 Cloudflare Dashboard 的 **Worker → Settings → Variables and Secrets** 中添加以下配置：
+
+| 名称 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `ADMIN_TOKEN` | Secret | 是 | 管理端登录与 `/api/*` 访问凭证，至少 32 位随机字符串 |
+| `ENCRYPTION_KEY` | Secret | 是 | KV 敏感字段 AES-256-GCM 静态加密主密钥，至少 32 位随机字符串 |
+| `AGE_RECIPIENT` | Variable | 否 | age 收件公钥（全小写 `age1…`），逗号或空白分隔最多 8 把；留空则不启用加密输出 |
+| `AGE_ONLY` | Variable | 否 | 设为 `1` 或 `true` 时仅输出 age 密文，明文入口与一键导入返回 `403` |
+| `APP_NAME` | Variable | 否 | 自定义管理端展示名称，默认 `SubBoost Lite` |
+| `DEFAULT_USER_AGENT` | Variable | 否 | 覆盖抓取上游订阅时的默认 `User-Agent` |
+
+生成 32 字节随机密钥的通用命令：
 
 ```bash
 node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"
 ```
 
-## 快速开始
+> [!WARNING]
+> - 缺少 `ADMIN_TOKEN` 或 `ENCRYPTION_KEY` 时，管理接口会按 fail-closed 策略返回 `503`；两者必须是 **Worker Runtime Secret**，不要只填在 Workers Builds 的 Build Variables 里。
+> - 事后更换 `ENCRYPTION_KEY` 会导致 KV 中已有密文无法解密，需要重新录入源与订阅。
 
-本地跑起来不需要 Cloudflare 账号，前置为 Node.js 24.22.1（见 `.nvmrc`；`engines` 允许 `>=22.23.4 <23 || >=24.22.1`）与 npm：
+## 订阅交付方式
 
-```bash
-npm ci
-cp .dev.vars.example .dev.vars   # 填入随机 ADMIN_TOKEN 与 ENCRYPTION_KEY（各 32 位以上）
-npm run worker:build
-npm run worker:dev               # http://127.0.0.1:8787
+同一条订阅支持五种访问形态，完整链接 `/sub/<token>` 与 8 字符短链 `/s/<code>` 行为完全一致：
+
+| 请求路径 | 返回内容 | 适用场景 |
+| --- | --- | --- |
+| `GET /sub/<token>` | Clash / Mihomo YAML（带 `ETag`，支持 `304`） | 客户端常规自动更新 |
+| `GET /sub/<token>?format=age` | age v1 二进制密文（`application/octet-stream`） | 离线加密分发 |
+| `GET /sub/<token>?format=age-armor` | age v1 ASCII armor 文本 | 邮件 / 剪贴板传输密文 |
+| `GET /sub/<token>?target=<app>` | 浏览器返回导入落地页；客户端 / `curl` 返回 `302` 深链 | 跨设备快速拉起客户端 |
+| `GET /s/<code>` | 与原链接输出一致，可随时撤销且不影响原链接 | 扫码或分享短链接 |
+
+### 客户端深链导入
+
+`<app>` 支持 `clash`、`mihomo`、`stash`、`shadowrocket`、`singbox`、`v2rayng`、`hiddify`：
+
+```text
+https://<your-worker>/sub/<token>?target=clash
 ```
 
-PowerShell 下第二步换成 `Copy-Item .dev.vars.example .dev.vars`。
+在浏览器中打开带 `target` 的链接时，服务端只校验订阅是否存在（不生成 YAML）并返回一个无脚本的极简导入页，点击主按钮即可在用户手势下唤起对应客户端；非浏览器请求仍返回 `302` 跳转到同一深链。深链内的目标 URL 会自动剥离 `target` 参数，未知 `target` 值会被忽略并回退输出普通 YAML。
 
-打开 `http://127.0.0.1:8787`，用你配置的 `ADMIN_TOKEN` 登录，添加一个上游源，再创建订阅。订阅以 Clash/Mihomo YAML 的形式从 `/sub/<token>` 输出，把这条链接填进客户端即可。
+> [!NOTE]
+> 微信、QQ 等应用内浏览器通常会拦截自定义 URL Scheme；无法拉起时，直接在导入页复制明文订阅链接即可。
 
-## 常用命令
+### age 端到端加密交付
 
-| 命令 | 作用 |
+配置 `AGE_RECIPIENT` 公钥后，Worker 会用收件公钥将 YAML 加密为标准 age v1 密文，私钥始终保存在用户本机：
+
+```bash
+curl -o sub.yaml.age 'https://<your-worker>/sub/<token>?format=age'
+age -d -i key.txt -o config.yaml sub.yaml.age
+```
+
+多公钥配置、纯密文模式（`AGE_ONLY=1`）与 Windows 命令示例见 [docs/age-encryption.md](./docs/age-encryption.md)。
+
+## 本地开发
+
+本地运行无需 Cloudflare 账号。环境要求：Node.js `24.22.1`（见 `.nvmrc`；`engines` 支持 `>=22.23.4 <23 || >=24.22.1`）与 npm。
+
+```bash
+# 1. 安装依赖
+npm ci
+
+# 2. 创建本地密钥文件（Windows PowerShell 使用 Copy-Item .dev.vars.example .dev.vars）
+cp .dev.vars.example .dev.vars
+
+# 3. 构建管理端产物到 worker/dist
+npm run worker:build
+
+# 4. 启动本地 Worker（默认监听 http://127.0.0.1:8787）
+npm run worker:dev
+```
+
+打开 `http://127.0.0.1:8787`，使用 `.dev.vars` 中配置的 `ADMIN_TOKEN` 登录即可添加上游源、编辑配置并创建订阅。
+
+### 常用命令
+
+| 命令 | 说明 |
 | --- | --- |
-| `npm run worker:dev` | 本地运行 Worker（端口 8787） |
-| `npm run worker:build` | 构建管理端到 `worker/dist` |
-| `npm run worker:deploy` | 构建、建/绑 KV、上传 Secret、部署 |
-| `npm run worker:deploy:dry-run` | 只校验配置与绑定，不上传 |
-| `npm run worker:typecheck` | Worker 与管理端类型检查 |
-| `npm run test:unit` | 全量单元/回归测试 |
-| `npm run lint` | ESLint、UI 一致性、仓库卫生、版本校验 |
+| `npm run worker:dev` | 本地运行 Worker 与管理端（端口 `8787`） |
+| `npm run worker:dev:ui` | 单独启动管理端 Vite 开发服务（带 `/api`、`/sub` 代理） |
+| `npm run worker:build` | 构建管理端 SPA 到 `worker/dist` |
+| `npm run worker:deploy` | 构建管理端、复用/新建 KV、上传 Secret 并部署 |
+| `npm run worker:deploy:dry-run` | 仅校验部署配置与绑定，不执行上传 |
+| `npm run worker:typecheck` | Worker 后端与管理端 TypeScript 类型检查 |
+| `npm run test:unit` | 运行全量单元与回归测试 |
+| `npm run test:core` | 仅运行 `@subboost/core` 核心逻辑测试 |
+| `npm run lint` | ESLint、UI 一致性、仓库卫生与版本号一致性检查 |
 
-## 配置
+### 纯静态演示站（Vercel 预览）
 
-两个 Secret 缺一不可，在 Worker → Settings → Variables and Secrets 里以 Secret 类型添加：
+仓库根目录自带 `vercel.json`，可直接部署一套无密钥、无 Worker 依赖的界面展示站：构建脚本 `node scripts/build-vercel-demo.cjs` 会在编译期开启演示模式并校验产物，将 `/api/*` 路由交由浏览器内存中的演示后端处理（禁用远程抓取，刷新即重置），无需在 Vercel 控制台配置环境变量。
 
-| 名称 | 类型 | 作用 |
-| --- | --- | --- |
-| `ADMIN_TOKEN` | Secret | 管理端登录 token，至少 32 位随机串 |
-| `ENCRYPTION_KEY` | Secret | KV 落库字段的加密密钥（AES-256-GCM），至少 32 位随机串 |
-| `AGE_RECIPIENT` | 变量（可选） | age 收件公钥 `age1…`，逗号或空白分隔可配多把；留空则不启用加密输出 |
-| `AGE_ONLY` | 变量（可选） | 设为 `1` 时只输出 age 密文，明文订阅入口与一键导入返回 403 |
+本地预览演示构建：
 
-两个 Secret 缺失时管理接口按 fail closed 返回 503；事后更换 `ENCRYPTION_KEY` 会导致已有数据无法解密，需要重新录入源与订阅。
+```powershell
+$env:VITE_SUBBOOST_DEMO='1'
+npx vite --config worker/ui/vite.config.ts --configLoader runner --port 5273
+```
 
-## 部署与运维
+## 仓库结构
 
-部署后验证步骤与常见报错见 [worker/README.md](./worker/README.md)。
+```text
+.
+├── worker/                # Cloudflare Worker 后端（src/）与管理端 React SPA（ui/ -> dist/）
+├── packages/
+│   ├── core/              # 订阅解析、节点清洗、命名模板、离线 IP 地区库与 Clash YAML 生成
+│   ├── server-core/       # 响应头、客户端导入落地页、age 加密与版本比对等共享逻辑
+│   └── ui/                # 共享 React 组件、主题变量与动效样式
+├── scripts/               # 部署配置注入、Vercel 演示构建、仓库卫生与版本同步脚本
+├── test/                  # 跨模块回归测试与工具链守护测试
+└── docs/                  # 架构方案、加密文档、前端规范与贡献指南
+```
 
-想额外挂一个只用于展示的在线预览时，仓库根目录的 `vercel.json` 已经配好：构建命令 `node scripts/build-vercel-demo.cjs`，输出 `worker/dist`，演示开关由构建脚本强制开启并在产物里校验，不需要在 Vercel 控制台配环境变量，也不需要任何密钥。演示站数据只存在于浏览器内存，刷新即重置。
+## 延伸文档
 
-## 文档
+| 文档 | 内容说明 |
+| --- | --- |
+| [worker/README.md](./worker/README.md) | 手动部署流程、部署后验证、Workers Builds 排障与常见问题 |
+| [docs/age-encryption.md](./docs/age-encryption.md) | age 密钥对生成、多公钥配置、本地解密与互操作说明 |
+| [docs/implementation/cf-worker-lite-plan.md](./docs/implementation/cf-worker-lite-plan.md) | Workers-only 精简形态的架构设计与取舍 |
+| [docs/implementation/cf-worker-lite-build.md](./docs/implementation/cf-worker-lite-build.md) | 移植记录、冲突处理与验收说明 |
+| [docs/frontend-guidelines.md](./docs/frontend-guidelines.md) | 管理端分层、主题令牌、组件规范与动效约束 |
+| [docs/CONTRIBUTING.md](./docs/CONTRIBUTING.md) | Issue / PR 规范与本地质量门检查 |
+| [docs/THIRD_PARTY_NOTICES.md](./docs/THIRD_PARTY_NOTICES.md) | 第三方依赖与生态归属声明 |
 
-| 主题 | 内容 | 链接 |
-| --- | --- | --- |
-| 部署与运维 | 手动部署步骤、部署后验证、fork / Workers Builds 流程、常见报错 | [worker/README.md](./worker/README.md) |
-| age 加密交付 | 密钥生成、`AGE_RECIPIENT` 配置、本地解密与常见问题 | [docs/age-encryption.md](./docs/age-encryption.md) |
-| 实施方案 | Workers-only 形态的设计取舍 | [docs/implementation/cf-worker-lite-plan.md](./docs/implementation/cf-worker-lite-plan.md) |
-| 构建手册 | 移植过程中处理的冲突与验收记录 | [docs/implementation/cf-worker-lite-build.md](./docs/implementation/cf-worker-lite-build.md) |
-| 贡献指南 | Issue / PR 规则、本地校验、UI 颜色约定 | [docs/CONTRIBUTING.md](./docs/CONTRIBUTING.md) |
-| 前端规范 | 分层归属、样式令牌、组件用法、动效、已知前端坑与守护测试 | [docs/frontend-guidelines.md](./docs/frontend-guidelines.md) |
-| 第三方声明 | 依赖与生态归属说明 | [docs/THIRD_PARTY_NOTICES.md](./docs/THIRD_PARTY_NOTICES.md) |
+## 社区与致谢
 
-## 参与贡献
-
-Issue 与 PR 规则、本地校验要求见 [docs/CONTRIBUTING.md](./docs/CONTRIBUTING.md)。提交前至少跑完 `npm run lint`、`npm run test:unit`、`npm run worker:typecheck`、`npm run worker:build`。
-
-## 社区与支持
-
-- 使用问题、缺陷与功能建议请开 [GitHub Issue](https://github.com/G1oow/SubBoost-Worker-Lite/issues)。
-- 感谢 [linux.do](https://linux.do) 社区在讨论与反馈中给出的建议，这套精简部署形态因此得以成形。
-- 本项目基于上游 [SubBoost](https://github.com/SubBoost/subboost)，`packages/` 里的解析、清洗与配置生成逻辑源自该项目的实现。
-
-## Star 历史
+- 使用问题、缺陷反馈与功能建议欢迎提交 [GitHub Issue](https://github.com/G1oow/SubBoost-Worker-Lite/issues)。
+- 核心订阅解析、清洗与配置生成逻辑基于上游项目 [SubBoost](https://github.com/SubBoost/subboost)。
+- 感谢 [linux.do](https://linux.do) 社区在讨论与反馈中提出的大量实用建议。
 
 [![Star History Chart](https://api.star-history.com/svg?repos=G1oow%2FSubBoost-Worker-Lite&type=Date)](https://star-history.com/#G1oow/SubBoost-Worker-Lite&Date)
 
-## 许可证
-
-[GNU Affero General Public License v3.0 only](./LICENSE)。
-
-如果你修改本仓库并向网络用户提供服务，AGPL-3.0 要求你向这些用户提供对应的源代码。
-
-## 免责声明
-
-本项目不提供任何代理服务，不对第三方订阅内容的可用性与合法性作任何保证。
+> [!CAUTION]
+> 本项目仅提供订阅配置聚合与管理能力，不提供任何代理服务，亦不对第三方订阅内容的可用性与合法性作任何保证。
