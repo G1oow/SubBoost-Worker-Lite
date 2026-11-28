@@ -26,6 +26,7 @@ const VARIABLE_LABEL: Record<NodeNameTemplateVariable, string> = {
   port: "端口",
   sourceName: "源名称",
   flag: "地区国旗",
+  region: "地区名称",
 };
 
 /** 预览里最多对比多少行，够看出效果又不至于把弹窗撑长 */
@@ -55,7 +56,6 @@ function toPreviewNode(node: NodeSummary) {
     port: node.port,
   };
 }
-
 /**
  * 命名模板编辑器：一条模板 + 变量插入按钮 + 内联预览。
  *
@@ -72,15 +72,41 @@ export function NodeNameTemplateEditor({
   const inputRef = React.useRef<HTMLInputElement>(null);
   const validation = React.useMemo(() => validateNodeNameTemplate(template), [template]);
 
+  /*
+   * `{flag}` 在 Worker 侧是按内置 IP 库判断的；预览没有那份 1MB 数据，
+   * 所以直接用接口随节点带回的 `country` 建一个按 IP 查表的函数，
+   * 保证「预览算出来的名字」与「生成订阅时的名字」用同一套输入。
+   */
+  const countryByServer = React.useMemo(() => {
+    const map = new Map<string, string>();
+    for (const node of nodes) {
+      const server = node.server?.trim();
+      if (server && node.country && !map.has(server)) map.set(server, node.country);
+    }
+    return map;
+  }, [nodes]);
+
+  const lookupIpCountry = React.useCallback(
+    (ip: string) => countryByServer.get(ip) ?? "",
+    [countryByServer]
+  );
+
   const preview = React.useMemo(() => {
     if (nodes.length === 0) return null;
     const rendered = nodes.map(toPreviewNode);
     try {
-      return applyNodeNameTemplate(rendered, template, (node) => node.name, [], sourceName);
+      return applyNodeNameTemplate(
+        rendered,
+        template,
+        (node) => node.name,
+        [],
+        sourceName,
+        lookupIpCountry
+      );
     } catch {
       return null;
     }
-  }, [nodes, template, sourceName]);
+  }, [nodes, template, sourceName, lookupIpCountry]);
 
   const hasTemplate = template.trim().length > 0;
   const renamedCount = preview?.hitCount ?? 0;
@@ -112,7 +138,8 @@ export function NodeNameTemplateEditor({
         <div className="min-w-0">
           <p className="text-sm font-medium text-fg-80">命名模板</p>
           <p className="mt-0.5 text-2xs text-fg-45">
-            一条模板套给该源全部节点；留空表示不改名。
+            一条模板套给该源全部节点；留空表示不改名。{"{flag}"} 与 {"{region}"} 先按 IP
+            归属地判断，查不到（域名节点、IPv6）时用节点名里的国旗或地区码。
           </p>
         </div>
         <Badge variant="outline" className="shrink-0">

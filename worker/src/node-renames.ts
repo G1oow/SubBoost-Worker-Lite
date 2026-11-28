@@ -1,6 +1,7 @@
 import { isSubscriptionInfoNodeName } from "@subboost/core/subscription/info-node-name";
 import { getNodeOriginName, getNodeSourceIds } from "@subboost/core/subscription/node-source-state";
 import { applyNodeNameTemplate } from "@subboost/core/node-name-template";
+import { lookupIpCountry, type IpCountryLookup } from "@subboost/core/geo/ip-country";
 import type { ParsedNode } from "@subboost/core/types/node";
 import {
   MAX_NODE_NAME_LENGTH,
@@ -40,11 +41,15 @@ export function applyNodeRenames(node: ParsedNode, renames?: NodeRenames): Parse
  */
 export type ResolvedNodeNames = Map<string, { name: string; source: "manual" | "template" }>;
 
+/**
+ * `ipCountry` 默认用仓库内置的离线 IP 库；单测传伪造实现，避免把真实公网 IP 写进用例。
+ */
 export function resolveNodeNames(
   nodes: readonly ParsedNode[],
   renames?: NodeRenames,
   template?: string,
-  sourceName?: string
+  sourceName?: string,
+  ipCountry: IpCountryLookup = lookupIpCountry
 ): ResolvedNodeNames {
   const resolved: ResolvedNodeNames = new Map();
   const hasRenames = Boolean(renames && Object.keys(renames).length > 0);
@@ -67,7 +72,14 @@ export function resolveNodeNames(
   // 让真正用模板命名的节点凭空跳到 (3)。模板只处理「还没被手动指定」的节点。
   const candidates =
     manualKeys.size > 0 ? nodes.filter((node) => !manualKeys.has(nodeRenameKey(node))) : nodes;
-  const result = applyNodeNameTemplate(candidates, template, nodeRenameKey, manualNames, sourceName);
+  const result = applyNodeNameTemplate(
+    candidates,
+    template,
+    nodeRenameKey,
+    manualNames,
+    sourceName,
+    ipCountry
+  );
   for (const [key, hit] of result.hits) {
     if (!hit.applied) continue;
     resolved.set(key, { name: hit.after, source: "template" });
@@ -91,25 +103,36 @@ function nodeOriginName(node: ParsedNode): string {
   return typeof node.name === "string" ? node.name : "";
 }
 
-/** 按「已解析的显示名表」构造节点摘要；改名来源一并带出，供界面区分手动与模板 */
+/**
+ * 按「已解析的显示名表」构造节点摘要；改名来源一并带出，供界面区分手动与模板。
+ *
+ * `country` 是 IP 库给出的两位国家/地区码：管理端的模板预览要用它算 `{flag}`，
+ * 才能和生成链路算出同一个名字（否则预览会退回名字推断，出现前后不一致）。
+ */
 export function toNodeSummary(
   node: ParsedNode,
   renames?: NodeRenames,
   template?: string,
   sourceName?: string,
-  resolved?: ResolvedNodeNames
+  resolved?: ResolvedNodeNames,
+  ipCountry: IpCountryLookup = lookupIpCountry
 ): NodeSummary {
   const key = nodeRenameKey(node);
   const originName = nodeOriginName(node);
-  const hit = (resolved ?? resolveNodeNames([node], renames, template, sourceName)).get(key);
+  const hit = (resolved ?? resolveNodeNames([node], renames, template, sourceName, ipCountry)).get(
+    key
+  );
   const name = hit?.name ?? originName;
+  const server = nodeServer(node);
+  const country = server ? ipCountry(server) : "";
   return {
     key,
     name,
     originName,
     type: nodeType(node),
-    ...(nodeServer(node) ? { server: nodeServer(node) } : {}),
+    ...(server ? { server } : {}),
     ...(nodePort(node) !== undefined ? { port: nodePort(node) } : {}),
+    ...(country ? { country } : {}),
     renamed: Boolean(hit && name !== originName),
     ...(hit && name !== originName ? { renameSource: hit.source } : {}),
   };
@@ -120,24 +143,27 @@ export function collectNodeSummaries(
   renames?: NodeRenames,
   template?: string,
   sourceName?: string,
-  limit = MAX_PREVIEW_NODES
+  limit = MAX_PREVIEW_NODES,
+  ipCountry: IpCountryLookup = lookupIpCountry
 ): NodeSummary[] {
   // 只对要展示的这批节点求值：模板去重是按整源的，所以用整份 nodes 算解析表，
   // 再截断输出，保证「第 N 个节点的重名后缀」与生成链路一致。
-  const resolved = resolveNodeNames(nodes, renames, template, sourceName);
+  const resolved = resolveNodeNames(nodes, renames, template, sourceName, ipCountry);
   return nodes
     .slice(0, limit)
-    .map((node) => toNodeSummary(node, renames, template, sourceName, resolved));
+    .map((node) => toNodeSummary(node, renames, template, sourceName, resolved, ipCountry));
 }
 
 export function countRenamedNodes(
   nodes: ParsedNode[],
   renames?: NodeRenames,
   template?: string,
-  sourceName?: string
+  sourceName?: string,
+  ipCountry: IpCountryLookup = lookupIpCountry
 ): number {
-  return resolveNodeNames(nodes, renames, template, sourceName).size;
+  return resolveNodeNames(nodes, renames, template, sourceName, ipCountry).size;
 }
+
 /**
  * 返回 undefined 表示没有任何有效条目。
  */

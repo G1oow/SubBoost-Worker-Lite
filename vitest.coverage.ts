@@ -47,6 +47,10 @@ export default mergeConfig(
           // Vercel 预览站构建入口同理：流程在 scripts/lib/vercel-demo-runner.cjs 并被完整覆盖，
           // 入口只负责传仓库路径、退出，产物由部署日志里的断言信息兜住。
           "scripts/build-vercel-demo.cjs",
+          // IP 库生成入口：解析/编码/渲染在 scripts/lib/ip-country-data.cjs 并被
+          // test/regression/tooling/ip-country-data.test.ts 完整覆盖；入口只做
+          // 下载、写盘与 --check 的退出码，靠手动跑 `geo:build` 验证。
+          "scripts/build-ip-country-data.cjs",
         ],
         reporter: ["text", "json-summary", "html", "lcov"],
         reportsDirectory: "coverage",

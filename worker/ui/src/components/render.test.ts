@@ -20,7 +20,7 @@ import { TokenGate } from "./token-gate";
 import type { AppState, DashboardStats, SourceNodesResponse } from "../lib/types";
 
 const STATE: AppState = {
-  app: { name: "SubBoost Lite", version: "1.6.3" },
+  app: { name: "SubBoost Lite", version: "1.7.0" },
   sources: [
     {
       id: "s1",
@@ -92,7 +92,7 @@ describe("admin UI rendering", () => {
       )
     );
     expect(html).toContain("SubBoost Lite");
-    expect(html).toContain("v1.6.3");
+    expect(html).toContain("v1.7.0");
     expect(html).toContain("content");
   });
 
@@ -699,7 +699,7 @@ describe("dashboard and node rename rendering", () => {
       })
     );
     expect(html).toContain("命名模板");
-    // 七个变量按钮
+    // 八个变量按钮
     expect(html).toContain("代理协议");
     expect(html).toContain("IP");
     expect(html).toContain("端口");
@@ -707,6 +707,8 @@ describe("dashboard and node rename rendering", () => {
     expect(html).toContain("节点名");
     expect(html).toContain("源名称");
     expect(html).toContain("地区国旗");
+    expect(html).toContain("地区名称");
+    expect(html).toContain("{region}");
     // 内联预览：所有节点都改名，并显示前后对比
     expect(html).toContain("改名 2 个节点");
     expect(html).toContain("ss-8388 香港 01");

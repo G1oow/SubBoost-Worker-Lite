@@ -230,6 +230,13 @@ export type NodeSummary = {
   type: string;
   server?: string;
   port?: number;
+  /**
+   * 内置 IP 库判定出的两位国家/地区码（`HK`、`JP`…），取不到时缺省。
+   *
+   * 管理端的命名模板预览拿它算 `{flag}`，与 Worker 生成订阅时的结果保持一致；
+   * 域名节点与 IPv6 节点查不到国家，前端会退回「从节点名推断」。
+   */
+  country?: string;
   renamed: boolean;
   /**
    * 名字是谁改的：`manual` = 逐节点手动改名，`template` = 命名模板，缺省表示没改名。
