@@ -37,6 +37,20 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.8.1",
+    date: "2026-11-30",
+    title: "修复一键部署在已绑定 KV 时构建失败",
+    sections: [
+      {
+        label: "修复",
+        items: [
+          "修复用 Cloudflare 一键部署按钮创建的实例再次构建时失败的问题：报错「配置文件里没有找到 KV id 占位符」。",
+          "这类实例的 KV id 已被写进 `wrangler.jsonc`，部署脚本现在会直接沿用该 id，既不再报错，也不会另建一个空 namespace 把订阅数据切走。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.8.0",
     date: "2026-11-29",
     title: "页头新增更新日志入口",
