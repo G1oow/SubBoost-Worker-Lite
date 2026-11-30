@@ -430,6 +430,8 @@ describe("proxy group generator", () => {
     });
     const rules = generateRules({
       enabledModules: [],
+      // 这条断言数的是 always 保留的进程规则，属于 mihomo 专属能力
+      ruleMode: "clash-meta",
       customRules: [
         {
           id: "disabled-manual",

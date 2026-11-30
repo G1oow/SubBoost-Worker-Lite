@@ -8,6 +8,7 @@ import {
 } from "@subboost/core/subscription/chain-nodes";
 import { applyNodeOrder, normalizeNodeOrder } from "@subboost/core/subscription/node-order";
 import { getNodeSourceIds, SOURCE_IDS_KEY, withNodeSourceId } from "@subboost/core/subscription/node-source-state";
+import { buildBase64Subscription } from "@subboost/core/subscription/share-links";
 import type { SubscriptionResponseInfo } from "@subboost/core/subscription/subscription-response-info";
 import type { ProxyChain } from "@subboost/core/types/config";
 import type { ParsedNode } from "@subboost/core/types/node";
@@ -65,8 +66,9 @@ export type GetOrGenerateResult =
  * 订阅 YAML 的缓存新鲜度只由哈希决定（哈希一致就直接复用旧产物），所以生成逻辑
  * 本身变化时不会自动失效：升级部署后客户端仍会拿到旧 YAML，表现为「代码改了，
  * 输出的配置没变」。生成结果有任何可见变化都把这个版本 +1。
+ * 4：缓存记录里多了 `shareLinks`（`?format=b64` 的正文），旧记录缺这个字段必须重算。
  */
-export const GENERATOR_CACHE_VERSION = 3;
+export const GENERATOR_CACHE_VERSION = 4;
 
 export async function computeConfigHash(config: Record<string, unknown>): Promise<string> {
   return sha256Hex(stableJsonStringify({ generator: GENERATOR_CACHE_VERSION, config }));
@@ -369,6 +371,7 @@ export async function generateSubscription(
   const cache: CacheRecord = {
     subscriptionId: sub.id,
     yaml,
+    shareLinks: buildBase64Subscription(nodes).body,
     contentHash: await sha256Hex(yaml),
     nodeCount: nodes.length,
     generatedAt: deps.now().toISOString(),

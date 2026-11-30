@@ -18,6 +18,9 @@ function generate(overrides: Record<string, unknown> = {}): string[] {
     enabledModules: ALL_MODULES,
     customRules: [],
     customRuleSets: [],
+    // 这份测试断言的是 mihomo 完整规则表（含进程与 GEO 规则），
+    // 通用模式会按设计跳过它们，所以显式指定 clash-meta。
+    ruleMode: "clash-meta",
     ...overrides,
   } as Parameters<typeof generateRules>[0]);
 }
@@ -174,6 +177,7 @@ describe("手动域名 / 进程规则与顺序视图", () => {
       customRules: [],
       manualDomains: { direct: ["cdn.example.com"], proxy: ["api.example.org"], reject: [] },
       manualProcessRules: ["curl"],
+      ruleMode: "clash-meta",
     };
     const view = buildRuleOrderView(options);
     const texts = view.entries.map((entry) => entry.text);
@@ -204,7 +208,7 @@ describe("手动域名 / 进程规则与顺序视图", () => {
 
 describe("规则顺序视图", () => {
   it("完整顺序覆盖全部内置规则与系统规则", () => {
-    const full = resolveFullRuleOrder({ enabledModules: ALL_MODULES, customRules: [] });
+    const full = resolveFullRuleOrder({ enabledModules: ALL_MODULES, customRules: [], ruleMode: "clash-meta" });
     expect(full).toHaveLength(FULL_RULES.length - 1);
     expect(full[0]).toBe("module:cn:loopback-v4");
     expect(full.at(-1)).toBe("module:cn:geoip-cn");
@@ -214,6 +218,7 @@ describe("规则顺序视图", () => {
     const view = buildRuleOrderView({
       enabledModules: ALL_MODULES,
       customRules: [],
+      ruleMode: "clash-meta",
       builtinRuleEdits: { "module:ad:ad-set": { enabled: false } },
     });
     const adRule = view.entries.find((entry) => entry.key === "module:ad:ad-set");

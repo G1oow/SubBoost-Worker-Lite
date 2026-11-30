@@ -1,4 +1,4 @@
-import { DEFAULT_DNS_CONFIG } from "@subboost/core/generator/dns";
+import { buildDnsSection, DEFAULT_DNS_MODE, normalizeDnsMode, type DnsMode } from "@subboost/core/generator/dns";
 import { DEFAULT_RULE_PROVIDER_BASE_URL } from "@subboost/core/rules/metadata";
 import { TEMPLATES } from "@subboost/core/templates";
 import { SUBBOOST_TEMPLATE_CONFIG_SCHEMA } from "@subboost/core/templates/config-template";
@@ -17,6 +17,8 @@ export const DEFAULT_SUBBOOST_CONFIG = {
   steamDownloadViaProxy: false,
   ruleOrder: [],
   cnIpNoResolve: true,
+  dnsMode: DEFAULT_DNS_MODE,
+  ruleMode: DEFAULT_DNS_MODE,
   experimentalCnUseCnRuleSet: true,
   dnsYaml: "",
   mixedPort: 7897,
@@ -43,6 +45,8 @@ export function buildDefaultUserConfig(template: TemplateType): UserConfig {
     steamDownloadViaProxy: DEFAULT_SUBBOOST_CONFIG.steamDownloadViaProxy,
     ruleOrder: [...DEFAULT_SUBBOOST_CONFIG.ruleOrder],
     cnIpNoResolve: DEFAULT_SUBBOOST_CONFIG.cnIpNoResolve,
+    dnsMode: DEFAULT_SUBBOOST_CONFIG.dnsMode,
+    ruleMode: DEFAULT_SUBBOOST_CONFIG.ruleMode,
     experimentalCnUseCnRuleSet: DEFAULT_SUBBOOST_CONFIG.experimentalCnUseCnRuleSet,
     dnsYaml: DEFAULT_SUBBOOST_CONFIG.dnsYaml,
     mixedPort: DEFAULT_SUBBOOST_CONFIG.mixedPort,
@@ -53,7 +57,12 @@ export function buildDefaultUserConfig(template: TemplateType): UserConfig {
 export function buildDefaultBaseConfigPatch(options: {
   mixedPort?: number;
   allowLan?: boolean;
+  /** 默认 generic：不输出 dns 段与 mihomo 专属基础段 */
+  dnsMode?: DnsMode;
 } = {}): ClashConfig {
+  const ruleMode = normalizeDnsMode(options.dnsMode);
+  const dnsSection = buildDnsSection(ruleMode);
+  const clashMetaOnly = ruleMode === "clash-meta";
   return {
     "mixed-port": options.mixedPort ?? DEFAULT_SUBBOOST_CONFIG.mixedPort,
     "allow-lan": options.allowLan ?? DEFAULT_SUBBOOST_CONFIG.allowLan,
@@ -61,8 +70,10 @@ export function buildDefaultBaseConfigPatch(options: {
     "log-level": "info",
     "unified-delay": true,
     "tcp-concurrent": true,
-    "find-process-mode": "strict",
-    dns: DEFAULT_DNS_CONFIG,
+    // find-process-mode 与 geodata-* / geox-url 都是 mihomo 扩展字段，
+    // 非 mihomo 内核会直接拒绝整份配置，所以只在 Clash 专用模式下输出
+    ...(clashMetaOnly ? { "find-process-mode": "strict" } : {}),
+    ...(dnsSection ? { dns: dnsSection } : {}),
     profile: {
       "store-selected": true,
       "store-fake-ip": false,
@@ -76,16 +87,20 @@ export function buildDefaultBaseConfigPatch(options: {
         QUIC: { ports: [443, 8443] },
       },
     },
-    "geodata-mode": true,
-    "geo-auto-update": true,
-    "geodata-loader": "standard",
-    "geo-update-interval": 24,
-    // 与内置规则同源：GEOSITE/GEOIP 走 meta-rules-dat 的 latest 数据
-    "geox-url": {
-      geoip: "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip-lite.dat",
-      geosite: "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat",
-      mmdb: "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country-lite.mmdb",
-    },
+    ...(clashMetaOnly
+      ? {
+          "geodata-mode": true,
+          "geo-auto-update": true,
+          "geodata-loader": "standard",
+          "geo-update-interval": 24,
+          // 与内置规则同源：GEOSITE/GEOIP 走 meta-rules-dat 的 latest 数据
+          "geox-url": {
+            geoip: "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip-lite.dat",
+            geosite: "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat",
+            mmdb: "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country-lite.mmdb",
+          },
+        }
+      : {}),
   };
 }
 
@@ -108,6 +123,7 @@ export function buildDefaultSubBoostTemplateConfig(type: TemplateType): SubBoost
     steamDownloadViaProxy: false,
     ruleOrder: [],
     cnIpNoResolve: DEFAULT_SUBBOOST_CONFIG.cnIpNoResolve,
+    dnsMode: DEFAULT_SUBBOOST_CONFIG.dnsMode,
     experimentalCnUseCnRuleSet: DEFAULT_SUBBOOST_CONFIG.experimentalCnUseCnRuleSet,
     dialerProxyGroups: [],
     proxyGroupNameOverrides: {},
@@ -120,51 +136,20 @@ export function buildDefaultSubBoostTemplateConfig(type: TemplateType): SubBoost
   };
 }
 
-export const DEFAULT_BASE_CONFIG_YAML = `# 基础配置
+/**
+ * 「高级 JSON」里展示的基础配置示例。
+ *
+ * 默认规则模式是 `generic`，示例也按通用内核能接受的最小集合写；
+ * mihomo 专属段（find-process-mode、geodata-*、geox-url、dns）以注释形式给出，
+ * 需要时把规则模式切到「Clash 专用」，或者自己取消注释。
+ */
+export const DEFAULT_BASE_CONFIG_YAML = `# 基础配置（通用规则模式）
 mixed-port: ${DEFAULT_SUBBOOST_CONFIG.mixedPort}
 allow-lan: ${DEFAULT_SUBBOOST_CONFIG.allowLan}
 mode: rule
 log-level: info
 unified-delay: true
 tcp-concurrent: true
-find-process-mode: strict
-# 内置规则用到 GEOSITE / GEOIP，数据源跟规则同步
-geodata-mode: true
-geo-auto-update: true
-geodata-loader: standard
-geo-update-interval: 24
-geox-url:
-  geoip: https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip-lite.dat
-  geosite: https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat
-  mmdb: https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country-lite.mmdb
-
-# DNS 配置
-dns:
-  enable: true
-  hosts:
-    localhost: 127.0.0.1
-    "*.localhost": 127.0.0.1
-  cache-algorithm: arc
-  ipv6: false
-  respect-rules: true
-  use-hosts: true
-  use-system-hosts: true
-  enhanced-mode: fake-ip
-  fake-ip-range: 198.18.0.1/16
-  fake-ip-filter-mode: blacklist
-  fake-ip-filter: ["+.lan", "+.local", "+.localhost", "+.home.arpa", "+.in-addr.arpa", "+.ip6.arpa", localhost, stun.l.google.com, stun1.l.google.com, stun2.l.google.com, stun3.l.google.com, stun4.l.google.com, "+.stun.qq.com", "+.stun.miwifi.com", "+.msftconnecttest.com", "+.msftncsi.com", dns.msftncsi.com, "+.miwifi.com", "+.routerlogin.com", "+.routerlogin.net", "+.tplinkwifi.net", "+.tplinklogin.net", router.asus.com, time.windows.com, time.apple.com, time-ios.apple.com, time.cloud.tencent.com, ntp.aliyun.com, "+.ntp.org", "+.captive.apple.com", localhost.ptlogin2.qq.com, localhost.sec.qq.com]
-  # 引导 DNS，必须是纯 IP
-  default-nameserver: [223.5.5.5, 119.29.29.29]
-  # 解析节点域名：只用国内可信 DoH
-  proxy-server-nameserver: ["https://223.5.5.5/dns-query#disable-ipv6=true"]
-  # 仅控制 DIRECT 出站时的域名解析
-  direct-nameserver: [system]
-  direct-nameserver-follow-policy: false
-  # 默认 nameserver（境外 DoH，配合 respect-rules 经代理出站）
-  nameserver: ["https://1.1.1.1/dns-query#disable-ipv6=true", "https://8.8.8.8/dns-query#disable-ipv6=true"]
-  # 国内 / 私有域名走国内 DoH
-  nameserver-policy:
-    "geosite:private,cn,geolocation-cn": ["https://223.5.5.5/dns-query#disable-ipv6=true", "https://119.29.29.29/dns-query#disable-ipv6=true"]
 
 # 配置文件管理
 profile:
@@ -178,4 +163,20 @@ sniffer:
   sniff:
     TLS: {ports: [443, 8443]}
     HTTP: {ports: [80, 8080-8880], override-destination: true}
-    QUIC: {ports: [443, 8443]}`;
+    QUIC: {ports: [443, 8443]}
+
+# 以下字段只有 Clash Meta / mihomo 系内核认识。规则模式选「Clash 专用」时会自动输出，
+# 通用模式下留空以免其他内核拒绝整份配置。
+# find-process-mode: strict
+# geodata-mode: true
+# geo-auto-update: true
+# geodata-loader: standard
+# geo-update-interval: 24
+# geox-url:
+#   geoip: https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip-lite.dat
+#   geosite: https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat
+#   mmdb: https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country-lite.mmdb
+# dns:
+#   enable: true
+#   enhanced-mode: fake-ip
+#   respect-rules: true`;

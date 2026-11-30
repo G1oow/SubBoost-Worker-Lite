@@ -5,6 +5,20 @@
 import type { ParsedNode } from "./node";
 import type { ManualDomains } from "@subboost/core/rules/manual-domains";
 
+/**
+ * 规则与 DNS 的整体生成模式（两者互斥，只能选一个）。
+ *
+ * - `generic`（默认）：只输出跨内核通用的规则与配置。跳过 PROCESS-* / GEOSITE /
+ *   GEOIP / RULE-SET 等 mihomo 扩展，也不输出 dns 段，sing-box、Clash Premium、
+ *   Stash、v2rayNG 等内核都能导入。
+ * - `clash-meta`：完整 mihomo 能力。输出进程规则、GEO 规则集与防 DNS 泄露配置，
+ *   但这份配置只对 Clash Meta / mihomo 系内核有效。
+ */
+export type RuleMode = "generic" | "clash-meta";
+
+/** DNS 段生成模式，与 `RuleMode` 取值一致：两种模式互斥 */
+export type DnsMode = RuleMode;
+
 export const LOAD_BALANCE_STRATEGIES = ["consistent-hashing", "round-robin", "sticky-sessions"] as const;
 export type LoadBalanceStrategy = (typeof LOAD_BALANCE_STRATEGIES)[number];
 export const DEFAULT_LOAD_BALANCE_STRATEGY: LoadBalanceStrategy = "consistent-hashing";
@@ -206,7 +220,21 @@ export interface UserConfig {
   cnIpNoResolve?: boolean;
   // 实验性：为“国内服务”额外启用 cn（geosite/cn.mrs），并将其规则后置（放到 global 之后）
   experimentalCnUseCnRuleSet?: boolean;
-  
+  /**
+   * 规则与 DNS 的整体生成模式，默认 `generic`（跨内核通用）。
+   *
+   * - `generic`：跳过 PROCESS-* / GEOSITE / GEOIP / RULE-SET 等 mihomo 扩展，
+   *   且不输出 dns 段，其他内核可直接导入。
+   * - `clash-meta`：输出完整 mihomo 规则与防 DNS 泄露配置。
+   *
+   * 两者互斥：同一个实例只能启用一个。与 `dnsYaml` 的关系是 `dnsYaml` 非空时
+   * 整段基础配置由用户接管，本字段不再影响 DNS 段（但仍决定规则过滤）。
+   */
+  ruleMode?: RuleMode;
+
+  /** 旧字段，读入时按 `ruleMode` 处理，写入时统一落到 `ruleMode` */
+  dnsMode?: DnsMode;
+
   // DNS 设置 (YAML 文本)
   dnsYaml: string;
   

@@ -184,6 +184,8 @@ describe("validateSubBoostTemplateConfig", () => {
   it("drops ordered rules that target disabled custom proxy groups", () => {
     const result = validateSubBoostTemplateConfig(
       validConfig({
+        // 这条用例数的是自定义规则在 ruleOrder 里的保留情况，走完整 mihomo 规则表
+        ruleMode: "clash-meta",
         customProxyGroups: [
           {
             id: "disabled-group",

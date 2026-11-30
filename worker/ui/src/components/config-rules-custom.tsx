@@ -14,10 +14,11 @@ import { Icon } from "@subboost/ui/components/ui/icon";
 import { IconButton } from "@subboost/ui/components/ui/icon-button";
 import { InlineNote } from "@subboost/ui/components/ui/inline-note";
 import { Textarea } from "@subboost/ui/components/ui/textarea";
+import { cn } from "@subboost/ui/lib/utils";
 import { parseCustomRuleBatchImport } from "@subboost/core/rules/custom-rule-batch-import";
 import { normalizeRuleModelFromConfig } from "@subboost/core/rules/rule-model";
 import { BUILTIN_RULE_PROVIDER_ID } from "@subboost/core/generator/proxy-group-modules";
-import { resolveModuleName } from "@subboost/core/generator/rules";
+import { isMihomoOnlyCustomRule, resolveModuleName } from "@subboost/core/generator/rules";
 import type { CustomRule } from "@subboost/core/types/config";
 import {
   getEnabledModuleIds,
@@ -56,14 +57,17 @@ function useNameLookup(config: ConfigRecord) {
 
 export type CustomRulesCardProps = {
   config: ConfigRecord;
+  /** Clash 专用模式未启用时置灰：GEOSITE / GEOIP / PROCESS-NAME 行不会生成 */
+  clashMode?: boolean;
   /** 整段替换：调用方负责删掉旧条目再写入新条目 */
   onApply: (rules: CustomRuleInput[]) => void;
   onDelete: (id: string) => void;
 };
 
-export function CustomRulesCard({ config, onApply, onDelete }: CustomRulesCardProps) {
+export function CustomRulesCard({ config, clashMode = true, onApply, onDelete }: CustomRulesCardProps) {
   const { names, nameByValue, valueByName } = useNameLookup(config);
   const { rules, invalidCount } = React.useMemo(() => readCustomRules(config), [config]);
+  const clashOnlyCount = React.useMemo(() => rules.filter(isMihomoOnlyCustomRule).length, [rules]);
   const rulesText = React.useMemo(
     () => rules.map((rule) => serializeRule(rule, nameByValue)).join("\n"),
     [rules, nameByValue]
@@ -135,6 +139,11 @@ export function CustomRulesCard({ config, onApply, onDelete }: CustomRulesCardPr
         </p>
       </CardHeader>
       <CardContent className="space-y-3">
+        {clashMode || clashOnlyCount === 0 ? null : (
+          <InlineNote tone="warning">
+            {`其中 ${clashOnlyCount} 条是 GEOSITE / GEOIP / PROCESS-NAME，只有 Clash Meta / mihomo 支持，当前模式下不生成；配置本身保留，切到「Clash 专用」即恢复。`}
+          </InlineNote>
+        )}
         <Textarea
           value={text}
           onChange={(event) => setText(event.target.value)}
@@ -218,10 +227,12 @@ export function CustomRulesCard({ config, onApply, onDelete }: CustomRulesCardPr
 
 export type RuleSetsCardProps = {
   config: ConfigRecord;
+  /** Clash 专用模式未启用时整卡置灰：RULE-SET 与 rule-providers 都不会输出 */
+  clashMode?: boolean;
   onDelete: (id: string) => void;
 };
 
-export function RuleSetsCard({ config, onDelete }: RuleSetsCardProps) {
+export function RuleSetsCard({ config, clashMode = true, onDelete }: RuleSetsCardProps) {
   const { nameByValue } = useNameLookup(config);
   const ruleSets = React.useMemo(() => normalizeRuleModelFromConfig(config).customRuleSets, [config]);
   const rawCount = Array.isArray(config.customRuleSets) ? config.customRuleSets.length : 0;
@@ -239,7 +250,12 @@ export function RuleSetsCard({ config, onDelete }: RuleSetsCardProps) {
         </p>
       </CardHeader>
       <CardContent className="space-y-3">
-        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-ink/10 bg-ink/5 px-3 py-2">
+        {clashMode ? null : (
+          <InlineNote tone="warning">
+            规则集靠 `RULE-SET` 与 `rule-providers` 工作，两者都只有 Clash Meta / mihomo 支持。当前模式下这些配置原样保留，但不会出现在订阅里。
+          </InlineNote>
+        )}
+        <div className={cn("flex flex-wrap items-center gap-2 rounded-xl border border-ink/10 bg-ink/5 px-3 py-2", !clashMode && "opacity-60")}>
           <span className="min-w-0 break-all font-mono text-xs text-fg-80">{`RULE-SET,${BUILTIN_RULE_PROVIDER_ID}`}</span>
           <span aria-hidden="true" className="text-xs text-fg-45">
             →
@@ -255,7 +271,7 @@ export function RuleSetsCard({ config, onDelete }: RuleSetsCardProps) {
           )}
         </div>
 
-        <div className="space-y-2">
+        <div className={cn("space-y-2", !clashMode && "opacity-60")}>
           <h4 className="text-xs font-medium text-fg-60">{`自定义规则集（${ruleSets.length}）`}</h4>
           {ruleSets.length === 0 ? (
             <EmptyState>还没有自定义规则集。需要时可以在「高级 JSON」子页里按 customRuleSets 的写法添加。</EmptyState>

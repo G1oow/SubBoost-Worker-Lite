@@ -46,3 +46,11 @@ export function buildAgeLinks(link: string): { binary: string; armor: string } {
     armor: appendQueryParam(link, "format", "age-armor"),
   };
 }
+
+/**
+ * 分享链接订阅（`?format=b64`）：服务端输出一行一个 `ss://` / `vmess://` 链接再整体 Base64。
+ * v2rayN / v2rayNG 这类客户端只按分享链接前缀解析，喂 Clash YAML 会「导入成功但节点为空」。
+ */
+export function buildShareLinkUrl(link: string): string {
+  return appendQueryParam(link, "format", "b64");
+}

@@ -51,7 +51,7 @@ describe("buildImportDeepLink", () => {
     ["stash", `stash://install-config?url=${encodedUrl}`],
     ["shadowrocket", `shadowrocket://add/sub://${btoa(SUB_URL)}?remark=${encodedName}`],
     ["singbox", `sing-box://import-remote-profile?url=${encodedUrl}#${encodedName}`],
-    ["v2rayng", `v2rayng://install-sub?url=${encodedUrl}#${encodedName}`],
+    ["v2rayng", `v2rayng://install-sub?url=${encodeURIComponent(`${SUB_URL}?format=b64`)}#${encodedName}`],
     ["hiddify", `hiddify://import/${encodedUrl}#${encodedName}`],
   ];
 
@@ -86,6 +86,25 @@ describe("buildImportDeepLink", () => {
     expect(buildImportDeepLink("clash", { url: short, name: NAME })).toContain(
       `url=${encodeURIComponent(short)}`
     );
+  });
+
+  it("v2rayNG 指向 B64 输出，且保留原有查询参数", () => {
+    // v2rayNG 只按分享链接前缀分派，拿到 Clash YAML 会「导入成功但一个节点都没有」
+    const payload = (link: string) => decodeURIComponent(link.split("url=")[1].split("#")[0]);
+
+    expect(payload(buildImportDeepLink("v2rayng", { url: SUB_URL, name: NAME }))).toBe(
+      `${SUB_URL}?format=b64`
+    );
+    expect(
+      payload(
+        buildImportDeepLink("v2rayng", {
+          url: "https://worker.example.com/s/abc123XY?src=qr",
+          name: NAME,
+        })
+      )
+    ).toBe("https://worker.example.com/s/abc123XY?src=qr&format=b64");
+    // 其余客户端的地址保持原样，不受影响
+    expect(payload(buildImportDeepLink("clash", { url: SUB_URL, name: NAME }))).toBe(SUB_URL);
   });
 
   it("订阅名里的特殊字符被转义，CR/LF 被剥离", () => {

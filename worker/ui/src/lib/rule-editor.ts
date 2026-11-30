@@ -12,6 +12,7 @@ import { CATEGORY_INFO, PROXY_GROUP_MODULES, type ProxyGroupModule } from "@subb
 import {
   buildRuleOrderView,
   getCustomRuleSetOrderKey,
+  isMihomoOnlyCustomRule,
   resolveFullRuleOrder,
   resolveModuleName,
   type GeneratedRuleEntry,
@@ -19,6 +20,7 @@ import {
 } from "@subboost/core/generator/rules";
 import { stableJsonStringify } from "@subboost/core/node-identity";
 import { normalizeProxyGroupTargetRef } from "@subboost/core/proxy-group-targets";
+import { resolveRuleMode } from "@subboost/core/generator/dns";
 import { chainRelayGroupName } from "@subboost/core/subscription/chain-nodes";
 import { normalizeProxyChains } from "@subboost/core/subscription/config-utils";
 import {
@@ -290,6 +292,7 @@ export function buildRuleOptions(config: ConfigRecord): RulesGenerateOptions {
     steamViaProxy: readBoolean(config.steamViaProxy, true),
     steamDownloadViaProxy: readBoolean(config.steamDownloadViaProxy, false),
     ruleOrder: readStringList(config.ruleOrder),
+    ruleMode: resolveRuleMode(config),
     availablePolicyTargets: [...new Set([...groupNames, ...BUILTIN_POLICIES, ...passthrough])],
     fallbackPolicyTarget: ctx.fallback,
   };
@@ -406,6 +409,8 @@ export type RuleRow = {
   targetWarning: string | null;
   /** 内置规则是否仍指向自己的分组 */
   defaultTarget: boolean;
+  /** 该条目依赖 mihomo 扩展能力，在「通用规则」模式下不会生成 */
+  mihomoOnly: boolean;
   customRule?: CustomRule;
   customRuleSet?: CustomRuleSet;
 };
@@ -426,6 +431,13 @@ export type RuleEditorView = {
   invalid: { customRules: number; customRuleSets: number };
   /** 指向已停用自定义分组、当前不会生成的自定义条目数（只能在高级 JSON 中处理） */
   hiddenCustomEntries: number;
+  /**
+   * 当前模式下不生成、但在 Clash 专用模式下会生成的条目数。
+   *
+   * 通用模式把这些规则整段跳过，配置本身保留；这个数字用来在预览里说明
+   * 「不是丢了，是没生成」，切回 Clash 专用即恢复。
+   */
+  clashOnlyHidden: number;
 };
 
 export function buildRuleEditorView(config: ConfigRecord): RuleEditorView {
@@ -466,6 +478,7 @@ export function buildRuleEditorView(config: ConfigRecord): RuleEditorView {
         targetLabel: target.label,
         targetWarning: target.warning,
         defaultTarget: targetValue === `module:${moduleId}`,
+        mihomoOnly: rule?.mihomoOnly === true,
       };
     }
 
@@ -483,6 +496,7 @@ export function buildRuleEditorView(config: ConfigRecord): RuleEditorView {
         targetLabel: target.label,
         targetWarning: target.warning,
         defaultTarget: false,
+        mihomoOnly: customRule ? isMihomoOnlyCustomRule(customRule) : true,
         ...(customRule ? { customRule } : {}),
         ...(customRuleSet ? { customRuleSet } : {}),
       };
@@ -496,6 +510,7 @@ export function buildRuleEditorView(config: ConfigRecord): RuleEditorView {
       targetLabel: entry.target,
       targetWarning: null,
       defaultTarget: true,
+      mihomoOnly: false,
     };
   });
 
@@ -505,6 +520,14 @@ export function buildRuleEditorView(config: ConfigRecord): RuleEditorView {
   const hiddenCustomEntries =
     rules.filter((rule) => !shownKeys.has(getCustomRuleOrderKey(rule.id))).length +
     validRuleSets.filter((ruleSet) => !shownKeys.has(getCustomRuleSetOrderKey(ruleSet.id))).length;
+  // 通用模式下被跳过的 mihomo 专属条目：用同一份配置按 Clash 专用再算一遍，只数差集，
+  // 这样内置规则、手动进程规则与自定义规则共用一套判定，不在界面里重抄规则清单
+  const clashOnlyHidden =
+    options.ruleMode === "clash-meta"
+      ? 0
+      : buildRuleOrderView({ ...options, ruleMode: "clash-meta" }).entries.filter(
+          (entry) => entry.enabled && !shownKeys.has(entry.key)
+        ).length;
 
   return {
     rows,
@@ -522,6 +545,7 @@ export function buildRuleEditorView(config: ConfigRecord): RuleEditorView {
       customRuleSets: readRawList(config, "customRuleSets").length - validRuleSets.length,
     },
     hiddenCustomEntries,
+    clashOnlyHidden,
   };
 }
 

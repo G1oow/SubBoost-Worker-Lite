@@ -82,7 +82,7 @@ describe("router auth", () => {
     const response = await route(apiRequest("/api/state"), h.env, h.deps);
     expect(response.status).toBe(200);
     const body = (await response.json()) as Record<string, unknown>;
-    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.8.1" });
+    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.9.0" });
     expect(body.configIsDefault).toBe(true);
     expect(body.status).toBeNull();
     expect(response.headers.get("cache-control")).toBe("no-store");
@@ -295,6 +295,8 @@ describe("router config", () => {
         body: JSON.stringify({
           config: {
             enabledGroups: ["select", "auto"],
+            // 这条用例断言 mihomo 完整规则表，显式用 Clash 专用模式
+            ruleMode: "clash-meta",
             customRules: [{ id: "r1", type: "DOMAIN-SUFFIX", value: "example.org", target: "DIRECT" }],
           },
         }),
@@ -1070,6 +1072,70 @@ describe("router age encrypted output", () => {
   });
 });
 
+describe("router share-link (b64) output", () => {
+  it("serves Base64 share links that decode to one node per line", async () => {
+    const h = createHarness();
+    const { token } = await seedSubscription(h);
+
+    const response = await route(
+      new Request(`https://worker.example.com/sub/${token}?format=b64`),
+      h.env,
+      h.deps
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("text/plain;charset=utf-8");
+    expect(response.headers.get("content-disposition")).toContain(".txt");
+    expect(response.headers.get("cache-control")).toBe("private, no-cache");
+    expect(response.headers.get("x-robots-tag")).toBe("noindex");
+
+    const lines = atob(await response.text()).split("\n");
+    expect(lines).toHaveLength(1);
+    expect(lines[0].startsWith("ss://")).toBe(true);
+    // 与 YAML 同一批节点：链接里必须还是那台服务器
+    expect(lines[0]).toContain("@example.com:8388");
+  });
+
+  it("短链同样支持 ?format=b64", async () => {
+    const h = createHarness();
+    const { dto } = await seedSubscription(h);
+    const withShort = await h.store.createShortLink(dto.id, "https://worker.example.com");
+    const code = withShort?.shortLink?.split("/s/")[1] as string;
+
+    const response = await route(
+      new Request(`https://worker.example.com/s/${code}?format=b64`),
+      h.env,
+      h.deps
+    );
+    expect(response.status).toBe(200);
+    expect(atob(await response.text())).toContain("ss://");
+  });
+
+  it("没有可序列化的节点时回 503，而不是让客户端导入空订阅", async () => {
+    const h = createHarness();
+    // 没有任何源：生成出来的只是占位节点，分享链接表达不了
+    const { token } = await h.store.createSubscription({ name: "emptyprofile", sourceIds: [] });
+    const response = await route(
+      new Request(`https://worker.example.com/sub/${token}?format=b64`),
+      h.env,
+      h.deps
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get("retry-after")).toBe("600");
+  });
+
+  it("未知 format 回落到 YAML", async () => {
+    const h = createHarness();
+    const { token } = await seedSubscription(h);
+    const response = await route(
+      new Request(`https://worker.example.com/sub/${token}?format=base64`),
+      h.env,
+      h.deps
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toContain("text/yaml");
+  });
+});
+
 describe("router one-click import", () => {
   it("redirects to the client deep link and drops the target parameter", async () => {
     const h = createHarness();
@@ -1108,6 +1174,23 @@ describe("router one-click import", () => {
     expect(decodeURIComponent(location)).toContain("#ageprofile");
   });
 
+  it("v2rayNG 深链指向 B64 输出（它不认 Clash YAML）", async () => {
+    const h = createHarness();
+    const { token } = await seedSubscription(h);
+    const response = await route(
+      new Request(`https://worker.example.com/sub/${token}?target=v2rayng`),
+      h.env,
+      h.deps
+    );
+    expect(response.status).toBe(302);
+    const location = response.headers.get("location") ?? "";
+    expect(location.startsWith("v2rayng://install-sub?url=")).toBe(true);
+    const target = decodeURIComponent(
+      location.slice("v2rayng://install-sub?url=".length).split("#")[0]
+    );
+    // 指向 YAML 的话 v2rayNG 会「导入成功但节点列表为空」
+    expect(target).toBe(`https://worker.example.com/sub/${token}?format=b64`);
+  });
   it("浏览器请求给可点击的落地页，而不是跨 scheme 的 302（issue #60）", async () => {
     const h = createHarness();
     const { token } = await seedSubscription(h);
@@ -1209,6 +1292,13 @@ describe("router age-only mode", () => {
     const plain = await route(new Request(`https://worker.example.com/sub/${token}`), env, h.deps);
     expect(plain.status).toBe(403);
     expect(await plain.text()).toBe("Encrypted output only");
+
+    const shareLinks = await route(
+      new Request(`https://worker.example.com/sub/${token}?format=b64`),
+      env,
+      h.deps
+    );
+    expect(shareLinks.status).toBe(403);
 
     const deepLink = await route(
       new Request(`https://worker.example.com/sub/${token}?target=clash`),
