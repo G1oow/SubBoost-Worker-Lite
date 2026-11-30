@@ -32,30 +32,34 @@ function toBase64Unpadded(text: string): string {
   return toBase64(text).replace(/=+$/u, "");
 }
 
-function encodeName(name: string): string {
-  return encodeURIComponent((name ?? "").trim() || "节点");
-}
-
 /** IPv6 字面量在 authority 里必须带方括号 */
 function formatHost(server: string): string {
-  const host = (server ?? "").trim();
+  const host = server.trim();
   if (host.startsWith("[") && host.endsWith("]")) return host;
   return host.includes(":") ? `[${host}]` : host;
 }
 
+/**
+ * 读取要写进查询串的标量。
+ *
+ * `hop-interval`、`request-timeout` 这类字段在节点里是 number，客户端参数却要求字符串；
+ * 只认字符串会把它们整条丢掉，导入后表现为「参数没了、连不上」。
+ */
 function readString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
+  if (typeof value === "string") return value.trim();
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return "";
 }
 
 function readRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
-/** 只保留非空字符串参数，避免生成 `key=` 这种会被客户端当成空值覆盖的写法 */
-function buildQuery(params: Array<[string, string | undefined]>): string {
+/** 只保留非空参数，避免生成 `key=` 这种会被客户端当成空值覆盖的写法 */
+function buildQuery(params: Array<[string, string]>): string {
   const parts: string[] = [];
   for (const [key, value] of params) {
-    const text = (value ?? "").trim();
+    const text = value.trim();
     if (!text) continue;
     parts.push(`${key}=${encodeURIComponent(text)}`);
   }
@@ -131,7 +135,7 @@ function buildSsLink(node: Record<string, unknown>, name: string): string {
   if (node.tfo === true) query.push("tfo=1");
 
   const suffix = query.length > 0 ? `/?${query.join("&")}` : "";
-  return `ss://${userInfo}@${formatHost(server)}:${port}${suffix}#${name}`;
+  return `ss://${userInfo}@${formatHost(server)}:${port}${suffix}#${encodeURIComponent(name)}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -214,7 +218,7 @@ function buildVmessLink(node: Record<string, unknown>, name: string): string {
   const tls = node.tls === true;
   const payload: Record<string, unknown> = {
     v: "2",
-    ps: (name ?? "").trim() || "节点",
+    ps: name,
     add: server,
     port: String(port),
     id: uuid,
@@ -320,7 +324,7 @@ function buildVlessLink(node: Record<string, unknown>, name: string): string {
     ["tfo", node.tfo === true ? "1" : ""],
   ]);
 
-  return `vless://${encodeURIComponent(uuid)}@${formatHost(server)}:${port}${query}#${name}`;
+  return `vless://${encodeURIComponent(uuid)}@${formatHost(server)}:${port}${query}#${encodeURIComponent(name)}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -370,7 +374,7 @@ function buildTrojanLink(node: Record<string, unknown>, name: string): string {
     ["allowInsecure", node["skip-cert-verify"] === true ? "1" : ""],
   ]);
 
-  return `trojan://${encodeURIComponent(secret)}@${formatHost(server)}:${port}${query}#${name}`;
+  return `trojan://${encodeURIComponent(secret)}@${formatHost(server)}:${port}${query}#${encodeURIComponent(name)}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -397,7 +401,7 @@ function buildHysteria2Link(node: Record<string, unknown>, name: string): string
     ["insecure", node["skip-cert-verify"] === true ? "1" : ""],
   ]);
 
-  return `hysteria2://${encodeURIComponent(secret)}@${formatHost(server)}:${port}${query}#${name}`;
+  return `hysteria2://${encodeURIComponent(secret)}@${formatHost(server)}:${port}${query}#${encodeURIComponent(name)}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -436,7 +440,7 @@ function buildTuicLink(node: Record<string, unknown>, name: string): string {
     ["max_idle_time", readString(node["max-idle-time"])],
   ]);
 
-  return `tuic://${userInfo}@${formatHost(server)}:${port}${query}#${name}`;
+  return `tuic://${userInfo}@${formatHost(server)}:${port}${query}#${encodeURIComponent(name)}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -452,7 +456,8 @@ function buildTuicLink(node: Record<string, unknown>, name: string): string {
 export function buildNodeShareLink(node: ParsedNode | Record<string, unknown>): string | null {
   const record = node as Record<string, unknown>;
   const type = readString(record.type).toLowerCase();
-  const name = encodeName(readString(record.name) || readString(record.server) || "节点");
+  // 名称保持原文：URI 的 fragment 由各构造器编码，vmess 的 `ps` 直接写原文（JSON 自带 UTF-8）
+  const name = readString(record.name) || readString(record.server) || "节点";
 
   try {
     switch (type) {

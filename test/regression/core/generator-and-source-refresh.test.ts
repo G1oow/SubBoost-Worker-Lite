@@ -402,6 +402,7 @@ describe("public core generator extra branch coverage", () => {
       ruleOrder: ["module:cn:geo-cn", "special:match", "custom-rule:rule-b"],
       availablePolicyTargets: ["Custom Target", "DIRECT"],
       fallbackPolicyTarget: "DIRECT",
+      ruleMode: "clash-meta",
     });
 
     expect(applied).toContain("custom-rule:rule-a");
@@ -414,8 +415,23 @@ describe("public core generator extra branch coverage", () => {
         ruleOrder: applied,
         availablePolicyTargets: ["Custom Target", "DIRECT"],
         fallbackPolicyTarget: "DIRECT",
+        ruleMode: "clash-meta",
       }),
     ).toEqual(expect.arrayContaining(["IP-CIDR,10.0.0.0/8,DIRECT,no-resolve", "MATCH,DIRECT"]));
+
+    // 默认（通用）模式下同一份配置：规则集与 GEO 规则不生成，自定义完整规则照常保留
+    const genericApplied = resolveAppliedRuleOrder({
+      enabledModules: ["cn"],
+      customRules,
+      customRuleSets,
+      ruleOrder: ["module:cn:geo-cn", "special:match", "custom-rule:rule-b"],
+      availablePolicyTargets: ["Custom Target", "DIRECT"],
+      fallbackPolicyTarget: "DIRECT",
+    });
+
+    expect(genericApplied).toContain("custom-rule:rule-a");
+    expect(genericApplied).not.toContain("custom-rule-set:group-rule");
+    expect(genericApplied).not.toContain("module:cn:geo-cn");
   });
 });
 
