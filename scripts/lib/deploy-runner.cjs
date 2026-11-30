@@ -3,9 +3,10 @@
  * CLI 壳见 scripts/deploy-worker.cjs，测试见 test/regression/tooling/deploy-runner.test.ts。
  */
 const {
+  applyKvNamespaceId,
   assertKvNamespaceInjected,
   buildSecretPayload,
-  injectKvNamespaceId,
+  findPinnedKvNamespaceId,
   parseNamespaceList,
   pickNamespaceId,
   readRequiredSecrets,
@@ -13,13 +14,19 @@ const {
 
 /**
  * 确保 KV namespace 存在。
- * 优先级：显式 id → 按标题复用 → 按标题新建。
+ * 优先级：环境变量显式 id → wrangler 配置里已写死的 id → 按标题复用 → 按标题新建。
+ * 配置里已有真实 id 时不能跳过它去新建，否则部署会绑到一个空 namespace 上。
  * 返回 { id, created }；无法确定时抛错。
  */
-async function ensureKvNamespace({ deps, kvTitle, explicitId, log }) {
+async function ensureKvNamespace({ deps, kvTitle, explicitId, pinnedId, log }) {
   if (explicitId) {
     log(`使用环境变量指定的 KV namespace id：${explicitId}`);
     return { id: explicitId, created: false };
+  }
+
+  if (pinnedId) {
+    log(`沿用 wrangler 配置里已有的 KV namespace id：${pinnedId}`);
+    return { id: pinnedId, created: false };
   }
 
   const listNamespaces = async () => {
@@ -70,17 +77,24 @@ async function runDeploy({ deps, env = {}, dryRun = false, kvTitle, log = () => 
   }
   if (skipSecrets) log("已跳过 Secret 上传（dry-run 或 SUBBOOST_SKIP_SECRETS=1）");
 
+  // 先读配置：里面若已写死真实 id（Cloudflare 一键部署会把新建 KV 的 id 写回仓库配置），
+  // 必须沿用该 id，否则会跳到「按标题新建」并绑到一个空 namespace 上。
+  const configText = deps.readConfig();
+  const pinnedId = findPinnedKvNamespaceId(configText);
+
   const namespace = await ensureKvNamespace({
     deps,
     kvTitle,
     explicitId: env.SUBBOOST_KV_ID?.trim(),
+    pinnedId,
     log,
   });
 
-  const generatedConfig = assertKvNamespaceInjected(
-    injectKvNamespaceId(deps.readConfig(), namespace.id),
-    namespace.id
-  );
+  const { text: appliedConfig, mode } = applyKvNamespaceId(configText, namespace.id);
+  if (mode === "overridden") {
+    log(`配置里的 KV id 与目标 id 不同，已按目标 id 覆盖（原值不再使用）`);
+  }
+  const generatedConfig = assertKvNamespaceInjected(appliedConfig, namespace.id);
 
   const configPath = deps.configPath;
   try {

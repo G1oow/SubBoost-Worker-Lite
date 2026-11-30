@@ -233,6 +233,7 @@ curl -s -D - "$B/s/<短链码>" | head -20                    # 头与上面一�
 ### fork 部署常见问题
 
 - **构建报了 KV id 无效**：Deploy command 被改成了 `npx wrangler deploy`。改回 `npm run deploy`，或改用上面方式 2 的 `SUBBOOST_KV_ID=<你的 KV id> SUBBOOST_SKIP_SECRETS=1 npm run worker:deploy`。
+- **构建报了 `配置文件里没有找到 KV id 占位符`**：一键部署按钮会把新建 KV 的 id 写回你 fork 的 `wrangler.jsonc`，配置里因此没有占位符。部署脚本会直接沿用该 id（不会报错，也不会另建 namespace）；若这个报错仍然出现，说明 `kv_namespaces` 里没有 `SUBBOOST_KV` 绑定，按上面的方式 2 显式传 `SUBBOOST_KV_ID` 即可。
 - **构建时提示密钥校验未通过**：Deploy command 里缺少 `SUBBOOST_SKIP_SECRETS=1`（例如直接写 `npm run worker:deploy`），而 CI 里没有 `ADMIN_TOKEN` / `ENCRYPTION_KEY`。加上该变量，或改用自带它的 `npm run deploy`；运行时密钥走 Dashboard 的 Worker Secret（见「运行时 Secret」）。
 - **管理页打开但接口全 503**：`ADMIN_TOKEN` / `ENCRYPTION_KEY` 只配在 Build variables 里。Build variables 只在构建阶段生效，运行时 Secret 必须在 Worker Settings 里另加。
 - **Node 版本过旧**：Workers Builds 构建镜像默认 Node 24.18.0，低于仓库 `.nvmrc` 要求的 24.22.1；Workers Builds 会自动识别 `.nvmrc` 覆盖，若构建日志显示的版本不符，可显式设置 `NODE_VERSION=24.22.1`。

@@ -10,6 +10,13 @@ const deployConfig = requireCjs("../../../scripts/lib/deploy-config.cjs") as {
     problems: string[];
   };
   injectKvNamespaceId: (configText: string, namespaceId: string) => string;
+  applyKvNamespaceId: (
+    configText: string,
+    namespaceId: string
+  ) => { text: string; mode: "injected" | "reused" | "overridden" };
+  findPinnedKvNamespaceId: (configText: string) => string | null;
+  extractKvNamespaceIds: (configText: string) => string[];
+  isValidKvNamespaceId: (namespaceId: string) => boolean;
   assertKvNamespaceInjected: (configText: string, namespaceId: string) => string;
   pickNamespaceId: (namespaces: unknown, title?: string) => string | null;
   parseNamespaceList: (jsonText: string) => unknown[] | null;
@@ -17,6 +24,7 @@ const deployConfig = requireCjs("../../../scripts/lib/deploy-config.cjs") as {
 };
 
 const VALID_ID = "0123456789abcdef0123456789abcdef";
+const OTHER_ID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const CONFIG = `{\n  "kv_namespaces": [{ "binding": "SUBBOOST_KV", "id": "${deployConfig.KV_ID_PLACEHOLDER}" }]\n}`;
 const VALID_SECRET = "a".repeat(32);
 
@@ -62,9 +70,73 @@ describe("injectKvNamespaceId", () => {
     expect(() => deployConfig.injectKvNamespaceId(CONFIG, "")).toThrow(/格式不正确/);
   });
 
-  it("rejects configs without the placeholder", () => {
+  it("rejects configs with neither a placeholder nor a usable id", () => {
     expect(() => deployConfig.injectKvNamespaceId(`{ "name": "x" }`, VALID_ID)).toThrow(/占位符/);
     expect(() => deployConfig.injectKvNamespaceId("", VALID_ID)).toThrow(/为空/);
+  });
+});
+
+// 回归：Cloudflare 一键部署会把新建 KV 的 id 写回 fork 的 wrangler 配置，
+// 此时配置里没有占位符，部署脚本必须复用该 id，而不是以「找不到占位符」中止。
+describe("applyKvNamespaceId", () => {
+  it("injects when the placeholder is present", () => {
+    const result = deployConfig.applyKvNamespaceId(CONFIG, VALID_ID);
+    expect(result.mode).toBe("injected");
+    expect(result.text).toContain(VALID_ID);
+    expect(result.text).not.toContain(deployConfig.KV_ID_PLACEHOLDER);
+  });
+
+  it("reuses a config that already pins the same real id", () => {
+    const pinnedConfig = `{ "kv_namespaces": [{ "binding": "SUBBOOST_KV", "id": "${VALID_ID}" }] }`;
+    const result = deployConfig.applyKvNamespaceId(pinnedConfig, VALID_ID);
+    expect(result.mode).toBe("reused");
+    expect(result.text).toBe(pinnedConfig);
+  });
+
+  it("overrides a different pinned id with the target id", () => {
+    const otherConfig = `{ "kv_namespaces": [{ "binding": "SUBBOOST_KV", "id": "${OTHER_ID}" }] }`;
+    const result = deployConfig.applyKvNamespaceId(otherConfig, VALID_ID);
+    expect(result.mode).toBe("overridden");
+    expect(result.text).toContain(VALID_ID);
+    expect(result.text).not.toContain(OTHER_ID);
+  });
+
+  it("ignores id lookalikes inside comments", () => {
+    const commented = [
+      `{`,
+      `  // "id": "${OTHER_ID}" 只是注释里的示例`,
+      `  "kv_namespaces": [{ "binding": "SUBBOOST_KV", "id": "${VALID_ID}" }]`,
+      `}`,
+    ].join("\n");
+    expect(deployConfig.findPinnedKvNamespaceId(commented)).toBe(VALID_ID);
+    expect(deployConfig.applyKvNamespaceId(commented, VALID_ID).mode).toBe("reused");
+  });
+
+  it("still fails when the config has no kv_namespaces binding at all", () => {
+    expect(() => deployConfig.applyKvNamespaceId(`{ "name": "x" }`, VALID_ID)).toThrow(/占位符/);
+  });
+});
+
+describe("extractKvNamespaceIds / findPinnedKvNamespaceId", () => {
+  it("only reads ids inside the kv_namespaces block", () => {
+    const config = [
+      `{ "vars": { "id": "${OTHER_ID}" },`,
+      `  "kv_namespaces": [{ "binding": "SUBBOOST_KV", "id": "${VALID_ID}" }] }`,
+    ].join("\n");
+    expect(deployConfig.extractKvNamespaceIds(config)).toEqual([VALID_ID]);
+    expect(deployConfig.findPinnedKvNamespaceId(config)).toBe(VALID_ID);
+  });
+
+  it("treats the placeholder as not pinned", () => {
+    expect(deployConfig.findPinnedKvNamespaceId(CONFIG)).toBeNull();
+    expect(deployConfig.findPinnedKvNamespaceId(`{ "kv_namespaces": [{ "id": "short" }] }`)).toBeNull();
+  });
+
+  it("validates the 32-hex id shape", () => {
+    expect(deployConfig.isValidKvNamespaceId(VALID_ID)).toBe(true);
+    expect(deployConfig.isValidKvNamespaceId(VALID_ID.toUpperCase())).toBe(true);
+    expect(deployConfig.isValidKvNamespaceId("REPLACE_WITH_KV_NAMESPACE_ID")).toBe(false);
+    expect(deployConfig.isValidKvNamespaceId("")).toBe(false);
   });
 });
 

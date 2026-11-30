@@ -188,3 +188,41 @@ describe("runDeploy", () => {
     expect(result.namespaceId).toBe(KV_ID);
   });
 });
+
+// 回归：一键部署把 KV id 写回配置后，再构建时配置里没有占位符，
+// 旧实现在这里报「配置文件里没有找到 KV id 占位符」并中断整次部署。
+describe("runDeploy with a config that already pins the KV id", () => {
+  const PINNED_CONFIG = `{ "kv_namespaces": [{ "binding": "SUBBOOST_KV", "id": "${KV_ID}" }] }`;
+
+  it("reuses the pinned id instead of failing or creating a new namespace", async () => {
+    const { deps, written } = makeDeps({
+      readConfig: vi.fn(() => PINNED_CONFIG),
+      listNamespaces: vi.fn(async () => JSON.stringify([{ id: OTHER_ID, title: "OTHER" }])),
+    });
+
+    const result = await runner.runDeploy({
+      deps,
+      env: { SUBBOOST_SKIP_SECRETS: "1" },
+      kvTitle: "SUBBOOST_KV",
+    });
+
+    expect(result).toEqual({ namespaceId: KV_ID, created: false, secretsUploaded: false });
+    expect(deps.createNamespace).not.toHaveBeenCalled();
+    expect(written[0]).toContain(KV_ID);
+    expect(deps.deploy).toHaveBeenCalledTimes(1);
+  });
+
+  it("still honours SUBBOOST_KV_ID over the pinned id", async () => {
+    const { deps, written } = makeDeps({ readConfig: vi.fn(() => PINNED_CONFIG) });
+
+    const result = await runner.runDeploy({
+      deps,
+      env: { SUBBOOST_SKIP_SECRETS: "1", SUBBOOST_KV_ID: OTHER_ID },
+      kvTitle: "SUBBOOST_KV",
+    });
+
+    expect(result.namespaceId).toBe(OTHER_ID);
+    expect(written[0]).toContain(OTHER_ID);
+    expect(written[0]).not.toContain(KV_ID);
+  });
+});
