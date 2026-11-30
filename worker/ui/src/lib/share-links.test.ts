@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { appendQueryParam, buildAgeLinks, buildImportLinks } from "./share-links";
+import { appendQueryParam, buildAgeLinks, buildImportLinks, buildShareLinkUrl } from "./share-links";
 
 const LINK = "https://worker.example.com/sub/abcDEF123";
 
@@ -52,7 +52,10 @@ describe("buildImportLinks", () => {
     expect(hrefs.get("singbox")).toBe(
       `sing-box://import-remote-profile?url=${encodedUrl}#${encodedName}`
     );
-    expect(hrefs.get("v2rayng")).toBe(`v2rayng://install-sub?url=${encodedUrl}#${encodedName}`);
+    // v2rayNG 只解析分享链接：深链里的地址必须带 ?format=b64
+    expect(hrefs.get("v2rayng")).toBe(
+      `v2rayng://install-sub?url=${encodeURIComponent(`${LINK}?format=b64`)}#${encodedName}`
+    );
     expect(hrefs.get("hiddify")).toBe(`hiddify://import/${encodedUrl}#${encodedName}`);
 
     for (const item of links) {
@@ -75,5 +78,12 @@ describe("buildAgeLinks", () => {
       binary: `${LINK}?format=age`,
       armor: `${LINK}?format=age-armor`,
     });
+  });
+});
+
+describe("buildShareLinkUrl", () => {
+  it("指向 B64 输出，原链接的查询串与 fragment 都不动", () => {
+    expect(buildShareLinkUrl(LINK)).toBe(`${LINK}?format=b64`);
+    expect(buildShareLinkUrl(`${LINK}?src=qr`)).toBe(`${LINK}?src=qr&format=b64`);
   });
 });

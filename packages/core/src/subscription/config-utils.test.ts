@@ -557,6 +557,7 @@ describe("subscription config utils", () => {
     // 未知的内置规则键被丢掉，只剩自定义规则键，生成时它落在广告规则集之前
     const options = buildGenerateOptionsFromConfig(
       {
+        ruleMode: "clash-meta",
         customRules: [{ id: "tail", type: "DOMAIN-SUFFIX", value: "example.com", target: "DIRECT" }],
         ruleOrder: ["module:global:geolocation-!cn", "special:experimental-cn", "custom-rule:tail"],
       },

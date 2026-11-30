@@ -307,36 +307,36 @@ export function DomainOverrideCard({ groups, onAdd, onRemove }: DomainOverrideCa
 
 export type ProcessOverrideCardProps = {
   values: string[];
+  /** Clash 专用模式未启用时置灰：配置保留，但不会生成到订阅 */
+  enabled?: boolean;
   onAdd: (values: string[]) => void;
   onRemove: (value: string) => void;
 };
 
-export function ProcessOverrideCard({ values, onAdd, onRemove }: ProcessOverrideCardProps) {
+export function ProcessOverrideCard({ values, enabled = true, onAdd, onRemove }: ProcessOverrideCardProps) {
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>手动进程规则</CardTitle>
-        <p className="text-xs leading-relaxed text-fg-45">
-          {`一行一个进程名，命中的流量固定走 DIRECT。Windows 写 steam.exe 这样带扩展名的名字；含逗号的完整规则（例如 PROCESS-NAME,foo.exe,DIRECT）原样透传，不再追加目标。`}
+    <section aria-label="手动进程规则" className={cn("space-y-2", !enabled && "opacity-60")}>
+      <header className="space-y-1">
+        <h4 className="text-sm font-medium text-fg-80">手动进程规则</h4>
+        <p className="text-2xs leading-relaxed text-fg-45">
+          {`一行一个进程名，命中的流量固定走 DIRECT。Windows 写 steam.exe 这样带扩展名的名字；含逗号的完整规则（例如 PROCESS-NAME,foo.exe,DIRECT）原样透传。PROCESS-* 只有 mihomo 支持，通用模式下不生成。`}
         </p>
-      </CardHeader>
-      <CardContent>
-        <ChipEditor
-          label="手动进程规则条目"
-          values={values}
-          emptyText="还没有进程规则，输入进程名后按回车添加。"
-          removeLabel={(value) => `删除进程规则 ${value}`}
-          onRemove={onRemove}
-          titleOf={processPreview}
-          inputLabel="输入进程名"
-          addLabel="添加进程规则"
-          placeholder="steam.exe"
-          split={splitBy(LINE_SEPARATORS)}
-          keyOf={(token) => token}
-          hintOf={processPreview}
-          onAdd={onAdd}
-        />
-      </CardContent>
-    </Card>
+      </header>
+      <ChipEditor
+        label="手动进程规则条目"
+        values={values}
+        emptyText="还没有进程规则，输入进程名后按回车添加。"
+        removeLabel={(value) => `删除进程规则 ${value}`}
+        onRemove={onRemove}
+        titleOf={processPreview}
+        inputLabel="输入进程名"
+        addLabel="添加进程规则"
+        placeholder="steam.exe"
+        split={splitBy(LINE_SEPARATORS)}
+        keyOf={(token) => token}
+        hintOf={processPreview}
+        onAdd={onAdd}
+      />
+    </section>
   );
 }

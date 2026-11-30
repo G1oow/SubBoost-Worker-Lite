@@ -22,7 +22,7 @@ import {
   stripDanglingDialerProxy,
   type ChainProxyGroupSpec,
 } from "./chain";
-import { DEFAULT_DNS_CONFIG } from "./dns";
+import { DEFAULT_DNS_CONFIG, resolveRuleMode } from "./dns";
 import { resolveProxyGroupModuleName } from "@subboost/core/proxy-group-name";
 import type { ParsedNode } from "@subboost/core/types/node";
 import type {
@@ -238,6 +238,9 @@ export function generateClashConfig(
     ...buildDefaultUserConfig(template),
     ...userConfig,
   };
+  // 模式必须在合并默认值之后单独解析：默认值会先补上 ruleMode，
+  // 直接读 config.ruleMode 会让「只写了旧 dnsMode」的配置永远落在 generic 上。
+  const ruleMode = resolveRuleMode(userConfig);
   const hasExplicitBaseConfigYaml = typeof userConfig.dnsYaml === "string";
 
   const resolvedProxyProviders =
@@ -450,6 +453,7 @@ export function generateClashConfig(
   const defaultBaseConfigPatch = buildDefaultBaseConfigPatch({
     mixedPort: config.mixedPort,
     allowLan: config.allowLan,
+    dnsMode: ruleMode,
   }) as Record<string, unknown>;
 
   const baseTopLevelPatch = shouldUseDefaultBaseSections
@@ -684,8 +688,9 @@ export function generateClashConfig(
     "proxy-groups": proxyGroups,
     
     // 规则提供者（包含自定义分流组的规则）
+    // 规则提供者（包含自定义分流组的规则）：只在 Clash 专用模式输出
     "rule-providers": {
-      ...generateRuleProviders(generateOpts),
+      ...generateRuleProviders({ ...generateOpts, ruleMode }),
     },
     
     // 规则（包含自定义分流组的规则）
@@ -697,6 +702,7 @@ export function generateClashConfig(
       steamViaProxy: config.steamViaProxy,
       steamDownloadViaProxy: config.steamDownloadViaProxy,
       ruleOrder: config.ruleOrder,
+      ruleMode,
       availablePolicyTargets,
       fallbackPolicyTarget,
     }),

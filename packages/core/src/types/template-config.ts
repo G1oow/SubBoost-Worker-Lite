@@ -9,6 +9,8 @@ import type {
   ProxyGroupAdvancedConfig,
   ProxyGroupGroupType,
   TemplateType,
+  DnsMode,
+  RuleMode,
 } from "./config";
 
 // 中转代理组（使用 dialer-proxy 语法）
@@ -40,6 +42,9 @@ export type SubBoostTemplateConfig = {
   steamDownloadViaProxy?: boolean;
   ruleOrder?: string[];
   cnIpNoResolve?: boolean;
+  /** 规则与 DNS 整体模式，缺省按 generic（跨内核通用） */
+  ruleMode?: RuleMode;
+  dnsMode?: DnsMode;
   experimentalCnUseCnRuleSet?: boolean;
   dialerProxyGroups: DialerProxyGroup[];
   /** 链式代理（严格两跳）：旧 dialerProxyGroups 继续生效，这里只描述新写法 */

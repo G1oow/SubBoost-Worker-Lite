@@ -171,6 +171,12 @@ export type CacheRecord = {
   subscriptionId: string;
   yaml: string;
   /**
+   * v2ray 系分享链接订阅正文（`?format=b64`）：一行一个 `ss://` / `vmess://` / … 链接，
+   * 整体 Base64。生成时与 YAML 一起算好，保证两路输出永远是同一批节点。
+   * 一个节点都表达不了（wireguard / 占位 direct 等）时是空串，路由层据此回 503。
+   */
+  shareLinks?: string;
+  /**
    * YAML 内容的 sha256 摘要（hex）。订阅响应的 ETag 由它派生：
    * 只有内容真的变了 ETag 才变，「节点数与字节长度恰好相同」的不同内容也不会被误判成未更新。
    * 升级前写入的旧记录没有这个字段，读取侧按需补算。

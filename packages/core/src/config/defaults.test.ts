@@ -19,6 +19,7 @@ describe("default config builders", () => {
       ruleProviderBaseUrl: DEFAULT_SUBBOOST_CONFIG.ruleProviderBaseUrl,
       cnIpNoResolve: true,
       experimentalCnUseCnRuleSet: true,
+      dnsMode: "generic",
       dnsYaml: "",
       mixedPort: 7897,
       allowLan: true,
@@ -29,7 +30,7 @@ describe("default config builders", () => {
     expect(config.ruleOrder).not.toBe(DEFAULT_SUBBOOST_CONFIG.ruleOrder);
   });
 
-  it("builds the base Clash patch with optional overrides", () => {
+  it("通用模式的基础补丁不带任何 mihomo 专属段", () => {
     const patch = buildDefaultBaseConfigPatch({
       mixedPort: 12345,
       allowLan: false,
@@ -49,14 +50,28 @@ describe("default config builders", () => {
         "parse-pure-ip": true,
       },
     });
-    expect(patch.dns?.enable).toBe(true);
-    expect(patch["geox-url"]?.geoip).toContain("MetaCubeX");
+    // 通用模式：dns、find-process-mode、geodata-*、geox-url 一律不输出
+    expect(patch.dns).toBeUndefined();
+    expect(patch["find-process-mode"]).toBeUndefined();
+    expect(patch["geodata-mode"]).toBeUndefined();
+    expect(patch["geox-url"]).toBeUndefined();
+    // sniffer 是 Clash 通用字段，两种模式都保留
+    expect(patch.sniffer).toBeDefined();
 
     const defaultPatch = buildDefaultBaseConfigPatch();
     expect(defaultPatch).toMatchObject({
       "mixed-port": DEFAULT_SUBBOOST_CONFIG.mixedPort,
       "allow-lan": DEFAULT_SUBBOOST_CONFIG.allowLan,
     });
+  });
+
+  it("Clash 专用模式补回 mihomo 专属段", () => {
+    const patch = buildDefaultBaseConfigPatch({ dnsMode: "clash-meta" });
+
+    expect(patch.dns?.enable).toBe(true);
+    expect(patch["find-process-mode"]).toBe("strict");
+    expect(patch["geodata-mode"]).toBe(true);
+    expect(patch["geox-url"]?.geoip).toContain("MetaCubeX");
   });
 
   it("builds the full SubBoost template config with empty user customization fields", () => {
@@ -89,5 +104,17 @@ describe("default config builders", () => {
     expect(DEFAULT_BASE_CONFIG_YAML).toContain(`allow-lan: ${DEFAULT_SUBBOOST_CONFIG.allowLan}`);
     expect(DEFAULT_BASE_CONFIG_YAML).toContain("sniffer:");
     expect(DEFAULT_BASE_CONFIG_YAML).toContain("QUIC: {ports: [443, 8443]}");
+  });
+
+  it("示例里的 mihomo 专属段默认被注释掉，不会被当成生效配置", () => {
+    // 只有注释行里出现，说明通用模式下不会输出这些字段
+    for (const line of DEFAULT_BASE_CONFIG_YAML.split("\n")) {
+      if (!/^(?:find-process-mode|geodata-mode|geo-auto-update|geodata-loader|geo-update-interval|geox-url|dns):/u.test(line)) {
+        continue;
+      }
+      throw new Error(`通用模式示例不应包含生效的 mihomo 字段：${line}`);
+    }
+    expect(DEFAULT_BASE_CONFIG_YAML).toContain("# dns:");
+    expect(DEFAULT_BASE_CONFIG_YAML).toContain("# find-process-mode: strict");
   });
 });

@@ -1,4 +1,4 @@
-import type { BuiltinRuleEdits, CustomRule, CustomRuleSet, ProxyGroupRuleTarget } from "@subboost/core/types/config";
+import type { BuiltinRuleEdits, CustomRule, CustomRuleSet, ProxyGroupRuleTarget, RuleMode } from "@subboost/core/types/config";
 import type { CustomProxyGroup } from "@subboost/core/types/config";
 import { getCustomRuleOrderKey } from "@subboost/core/rules/custom-rule-utils";
 import { resolveProxyGroupModuleName } from "@subboost/core/proxy-group-name";
@@ -19,6 +19,19 @@ import {
   type ManualDomains,
 } from "@subboost/core/rules/manual-domains";
 
+
+/**
+ * 依赖 mihomo 扩展语法的自定义规则类型。
+ *
+ * `GEOSITE` / `GEOIP` 依赖 geosite.dat / geoip.dat 数据源，`PROCESS-NAME` 依赖进程匹配，
+ * 三者都只有 Clash Meta / mihomo 系内核认识；通用模式下跳过，配置本身保留。
+ */
+const MIHOMO_ONLY_CUSTOM_RULE_TYPES: ReadonlySet<string> = new Set(["GEOSITE", "GEOIP", "PROCESS-NAME"]);
+
+/** 自定义规则（规则集一律是 RULE-SET）是否只有 mihomo 支持 */
+export function isMihomoOnlyCustomRule(rule: Pick<CustomRule, "type">): boolean {
+  return MIHOMO_ONLY_CUSTOM_RULE_TYPES.has(rule.type);
+}
 type CustomRuleLike = Pick<CustomRule, "id" | "type" | "value" | "target" | "noResolve">;
 type CustomRuleSetLike = Pick<CustomRuleSet, "id" | "name" | "behavior" | "path" | "target" | "noResolve">;
 
@@ -56,6 +69,13 @@ export interface RulesGenerateOptions {
   steamViaProxy?: boolean;
   /** Steam 下载 CDN 是否也走代理 */
   steamDownloadViaProxy?: boolean;
+  /**
+   * 生成模式，默认 `generic`。
+   *
+   * `generic` 跳过所有 `mihomoOnly` 内置规则（PROCESS-* / GEOSITE / GEOIP / RULE-SET）
+   * 与手动进程规则，只留跨内核通用的 DOMAIN / IP-CIDR 规则。
+   */
+  ruleMode?: RuleMode;
 }
 
 /**
@@ -422,15 +442,25 @@ function buildCanonicalRuleEntries(options: Omit<RulesGenerateOptions, "ruleOrde
     manualProcessRules = [],
     steamViaProxy = true,
     steamDownloadViaProxy = false,
+    ruleMode = "generic",
   } = options;
+  // 通用模式下 mihomo 专属规则（PROCESS-* / GEOSITE / GEOIP / RULE-SET）一律不生成，
+  // 否则非 mihomo 内核会因为不认识的规则类型拒绝整份配置
+  const genericOnly = ruleMode !== "clash-meta";
   const entries: GeneratedRuleEntry[] = [];
   const enabledSet = new Set(enabledModules);
   const moduleNames = buildModuleNameMap(proxyGroupNameOverrides);
   const activeCustomProxyGroups = getEnabledCustomProxyGroups(customProxyGroups);
   const resolvePolicyTarget = createPolicyTargetResolver({ availablePolicyTargets, fallbackPolicyTarget });
+  // 自定义条目同样按模式过滤：RULE-SET 规则集、GEOSITE / GEOIP / PROCESS-NAME 规则
+  // 都只有 mihomo 系内核认识，通用模式下跳过（配置保留，切回即恢复）
   const editableEntries = buildOrderedEditableEntries(
-    customRules.filter((rule) => !customTargetIsDisabled(rule.target, customProxyGroups)),
-    customRuleSets.filter((ruleSet) => !customTargetIsDisabled(ruleSet.target, customProxyGroups)),
+    customRules.filter(
+      (rule) => !customTargetIsDisabled(rule.target, customProxyGroups) && !(genericOnly && isMihomoOnlyCustomRule(rule))
+    ),
+    genericOnly
+      ? []
+      : customRuleSets.filter((ruleSet) => !customTargetIsDisabled(ruleSet.target, customProxyGroups)),
     undefined,
     moduleNames,
     activeCustomProxyGroups,
@@ -448,11 +478,14 @@ function buildCanonicalRuleEntries(options: Omit<RulesGenerateOptions, "ruleOrde
     if (insertedEditableEntries) return;
     insertedEditableEntries = true;
     // 脚本顺序：手动进程规则 → 手动域名三表 → 自定义完整规则/规则集
-    for (const text of buildManualProcessRuleTexts(manualProcessRules)) {
-      const target = "DIRECT";
-      entries.push(
-        buildSpecialRuleEntry(`manual-process:${text}`, text, text, resolvePolicyTarget(target))
-      );
+    // 通用模式下手动进程规则不生成（PROCESS-* 只有 mihomo 支持），配置仍保留
+    if (!genericOnly) {
+      for (const text of buildManualProcessRuleTexts(manualProcessRules)) {
+        const target = "DIRECT";
+        entries.push(
+          buildSpecialRuleEntry(`manual-process:${text}`, text, text, resolvePolicyTarget(target))
+        );
+      }
     }
     if (manualDomains) {
       const { texts } = buildManualDomainRuleTexts(manualDomains, {
@@ -478,9 +511,12 @@ function buildCanonicalRuleEntries(options: Omit<RulesGenerateOptions, "ruleOrde
     // GEO 兜底段的两条规则不在分组对象上，用同一套键与目标解析规则补齐
     const extra = EXTRA_RULES_BY_KEY.get(builtinKey);
     const rule: ProxyGroupRule | undefined = extra
-      ? { id: ruleId, name: extra.name, text: extra.text, noResolve: extra.noResolve }
+      ? { id: ruleId, name: extra.name, text: extra.text, noResolve: extra.noResolve, mihomoOnly: extra.mihomoOnly }
       : module.rules.find((item) => item.id === ruleId);
     if (!rule) continue;
+
+    // 通用模式下 mihomo 专属规则（PROCESS-* / GEOSITE / GEOIP / RULE-SET）不生成
+    if (genericOnly && rule.mihomoOnly) continue;
 
     // 分组关闭时它的规则不再生成；进程直连/本地回环这类「必须存在」的规则仍然保留
     const alwaysOn = rule.always === true;
@@ -521,6 +557,9 @@ function buildCanonicalRuleEntries(options: Omit<RulesGenerateOptions, "ruleOrde
 }
 
 export function normalizePersistedRuleOrder(options: RulesGenerateOptions): string[] {
+  // 排序键空间与生成模式无关：ruleOrder 是持久化的排序元数据，不是生成结果。
+  // 这里按 clash-meta 取完整键集，切到通用模式时 mihomo 专属键仍然留在顺序里，
+  // 只是生成阶段被过滤掉；切回来顺序不抖动。
   const { preMatchEntries } = buildCanonicalRuleEntries({
     enabledModules: options.enabledModules,
     customRules: options.customRules,
@@ -534,6 +573,7 @@ export function normalizePersistedRuleOrder(options: RulesGenerateOptions): stri
     manualProcessRules: options.manualProcessRules,
     steamViaProxy: options.steamViaProxy,
     steamDownloadViaProxy: options.steamDownloadViaProxy,
+    ruleMode: "clash-meta",
   });
 
   const allRuleKeys = preMatchEntries.map((entry) => entry.key).filter((key) => !key.startsWith("manual-"));
@@ -556,7 +596,13 @@ export function normalizePersistedRuleOrder(options: RulesGenerateOptions): stri
  * 实际生效的顺序是它按当前开启状态过滤后的子序列（见 `resolveAppliedRuleOrder`）。
  */
 export function resolveFullRuleOrder(options: RulesGenerateOptions): string[] {
-  const { preMatchEntries } = buildCanonicalRuleEntries({ ...options, enabledModules: ALL_MODULE_IDS });
+  // 完整顺序与生成模式无关：键空间固定为 clash-meta 的全集，通用模式只是少生成几条。
+  // 这样切模式不会把 ruleOrder 里的 mihomo 专属键挤掉，来回切也不丢用户排好的顺序。
+  const { preMatchEntries } = buildCanonicalRuleEntries({
+    ...options,
+    enabledModules: ALL_MODULE_IDS,
+    ruleMode: "clash-meta",
+  });
   const manualKeys = preMatchEntries.map((entry) => entry.key).filter((key) => key.startsWith("manual-"));
   const universeKeys = preMatchEntries.map((entry) => entry.key).filter((key) => !key.startsWith("manual-"));
   const editableRuleKeys = getLegacyEditableRuleKeys(preMatchEntries);
@@ -650,6 +696,7 @@ export function buildGeneratedRuleEntries(options: RulesGenerateOptions): Genera
     manualProcessRules: options.manualProcessRules,
     steamViaProxy: options.steamViaProxy,
     steamDownloadViaProxy: options.steamDownloadViaProxy,
+    ruleMode: options.ruleMode,
   });
   const orderKeys = resolveAppliedRuleOrder(options);
   const byKey = new Map(preMatchEntries.map((entry) => [entry.key, entry]));

@@ -375,8 +375,10 @@ describe("previewConfig", () => {
     });
     const before = await dumpKv(h.kv);
 
+    // 这条用例断言的是完整规则管线，用 Clash 专用模式跑（通用模式见 core 的 builtin-config 用例）
     const result = await previewConfig(h.deps, {
       enabledGroups: ["select", "auto"],
+      ruleMode: "clash-meta",
       customRules: [{ id: "r1", type: "DOMAIN-SUFFIX", value: "example.org", target: "DIRECT" }],
     });
 
@@ -890,17 +892,32 @@ describe("default config base sections", () => {
     await h.store.saveSources([{ name: "m", kind: "manual", manualText: ssNode("m", 8388) }]);
   });
 
-  it("emits the default general section although the stored default config carries an empty dnsYaml", async () => {
+  it("默认通用规则不输出 dns 段，但基础段仍在", async () => {
     const { token } = await h.store.createSubscription({ name: "s", sourceIds: [] });
     const { config } = await h.store.getConfig();
     expect(config.dnsYaml).toBe("");
+    expect(config.dnsMode).toBe("generic");
 
     const result = await getOrGenerateSubscription(h.deps, token);
     expect(result.kind).toBe("ok");
     if (result.kind !== "ok") return;
     const parsed = yaml.load(result.cache.yaml) as Record<string, unknown>;
     expect(parsed["mixed-port"]).toBe(7897);
-    expect(parsed.dns).toBeDefined();
+    // generic 模式：整段 dns 不输出，交给内核默认 DNS
+    expect(parsed.dns).toBeUndefined();
+  });
+
+  it("打开 clash-meta 模式后输出内置防泄露 DNS", async () => {
+    const { token } = await h.store.createSubscription({ name: "s", sourceIds: [] });
+    const { config } = await h.store.getConfig();
+    // ruleMode 是唯一事实来源：默认配置里已带 ruleMode: generic，只改 dnsMode 不会生效
+    await h.store.putConfig({ ...config, ruleMode: "clash-meta" });
+
+    const result = await getOrGenerateSubscription(h.deps, token);
+    expect(result.kind).toBe("ok");
+    if (result.kind !== "ok") return;
+    const parsed = yaml.load(result.cache.yaml) as Record<string, unknown>;
+    expect(parsed.dns).toMatchObject({ "respect-rules": true, "enhanced-mode": "fake-ip" });
   });
 
   it("applies mixedPort edits made on the full default config", async () => {

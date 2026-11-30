@@ -11,7 +11,8 @@
  *   因为 Android / iOS 读取 fragment 时都会先解码。
  * - Shadowrocket 的 `sub://` 后面必须是**标准 base64**（保留 `+` `/` `=`）：它按标准 base64
  *   解析该路径段，遇到 URL-safe 的 `-` `_` 会直接拒绝，表现为「App 被拉起但什么都没导入」。
- * - v2rayNG 的 `install-sub` 只读 `url` 参数，名称取 fragment，额外传 `name=` 会被忽略。
+ * - v2rayNG 的 `install-sub` 只读 `url` 参数，名称取 fragment，额外传 `name=` 会被忽略；
+ *   它只解析分享链接，所以 url 一律指向 `?format=b64` 那条输出（YAML 会导入成空节点）。
  */
 
 export type ImportTargetId =
@@ -74,6 +75,21 @@ export type ImportDeepLinkOptions = {
   name: string;
 };
 
+/**
+ * 只认分享链接的客户端（v2rayNG / v2rayN）不能吃 Clash YAML：让它们导入
+ * `?format=b64` 那条订阅，服务端输出的才是 `ss://` / `vmess://` 这类链接。
+ */
+function withShareLinkFormat(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    parsed.searchParams.set("format", "b64");
+    return parsed.toString();
+  } catch {
+    // 不是绝对 URL 时保持原样：调用方传进来的本身就是可直接使用的地址
+    return rawUrl;
+  }
+}
+
 /** 生成对应客户端的导入深链 */
 export function buildImportDeepLink(target: ImportTargetId, options: ImportDeepLinkOptions): string {
   const url = encodeURIComponent(options.url);
@@ -93,8 +109,9 @@ export function buildImportDeepLink(target: ImportTargetId, options: ImportDeepL
     case "singbox":
       return `sing-box://import-remote-profile?url=${url}#${name}`;
     case "v2rayng":
-      // install-sub 只认 url，订阅名只能靠 fragment 传
-      return `v2rayng://install-sub?url=${url}#${name}`;
+      // install-sub 只认 url（订阅名只能靠 fragment 传），且只解析分享链接：
+      // 必须指向 `?format=b64`，指向 YAML 时会「导入成功但节点列表为空」
+      return `v2rayng://install-sub?url=${encodeURIComponent(withShareLinkFormat(options.url))}#${name}`;
     case "hiddify":
       return `hiddify://import/${url}#${name}`;
   }

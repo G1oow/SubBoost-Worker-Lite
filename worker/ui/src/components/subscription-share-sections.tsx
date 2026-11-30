@@ -1,9 +1,12 @@
+import * as React from "react";
 import { BookOpen, Check, Copy, Lock, ShieldAlert } from "lucide-react";
 import { Button } from "@subboost/ui/components/ui/button";
 import { Icon } from "@subboost/ui/components/ui/icon";
 import { InlineNote } from "@subboost/ui/components/ui/inline-note";
+import { useToast } from "@subboost/ui/components/ui/toaster";
+import { copyTextToClipboard } from "@subboost/ui/lib/clipboard";
 import { AGE_ENCRYPTION_DOC_URL } from "../lib/docs-links";
-import { buildAgeLinks, buildImportLinks } from "../lib/share-links";
+import { buildAgeLinks, buildImportLinks, buildShareLinkUrl } from "../lib/share-links";
 import type { AgeCapabilities } from "../lib/types";
 
 /**
@@ -44,6 +47,7 @@ export function ImportLinksSection({
       <p className="text-2xs leading-relaxed text-fg-45">
         微信 / QQ 等应用内浏览器会拦截自定义 scheme，拉不起来时改用「复制链接」。
       </p>
+      <ShareLinkCopyRow link={link} />
     </div>
   );
 }
@@ -123,6 +127,53 @@ export function AgeSetupHint() {
           <Icon icon={BookOpen} />
           查看部署与使用文档
         </a>
+      </Button>
+    </div>
+  );
+}
+
+/**
+ * 只认分享链接的客户端（v2rayN / v2rayNG 等）必须拿 B64 输出：
+ * 它们按 `ss://` / `vmess://` 前缀分派解析器，Clash YAML 会被当成无效订阅。
+ */
+function ShareLinkCopyRow({ link }: { link: string }) {
+  const { toast } = useToast();
+  const [copied, setCopied] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1500);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+
+  const handleCopy = async () => {
+    const ok = await copyTextToClipboard(buildShareLinkUrl(link));
+    if (!ok) {
+      toast({
+        variant: "warning",
+        title: "复制失败",
+        description: "请手动在订阅链接后加上 ?format=b64。",
+      });
+      return;
+    }
+    setCopied(true);
+  };
+
+  return (
+    <div className="flex items-center justify-between gap-2 rounded-xl border border-ink/10 bg-ink/5 px-3 py-2">
+      <div className="min-w-0 space-y-0.5">
+        <p className="text-xs font-medium text-fg-70">Base64 订阅链接（V2rayN使用）</p>
+        <p className="text-2xs leading-relaxed text-fg-45">
+          复制后粘到 v2rayN 的「从剪贴板导入分享链接」只是登记订阅，还要点「订阅分组 → 更新全部订阅」才会拉出节点。
+        </p>
+      </div>
+      <Button type="button" variant="secondary" size="sm" onClick={handleCopy} className="shrink-0">
+        {copied ? (
+          <Icon icon={Check} className="animate-icon-pop text-success-note-fg" />
+        ) : (
+          <Icon icon={Copy} />
+        )}
+        {copied ? "已复制" : "复制"}
       </Button>
     </div>
   );

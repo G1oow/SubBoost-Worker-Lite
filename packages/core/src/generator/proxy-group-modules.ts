@@ -23,6 +23,8 @@ export type ProxyGroupModuleMember =
  * - `text`：字面量规则的前半段（到目标之前），如 `DOMAIN-SUFFIX,steamcommunity.com`
  * - 目标默认是所属分组；需要固定策略时用 `policyTarget` 指定 DIRECT / REJECT
  * - `behavior` / `path` 保留给历史配置与自定义规则集，内置规则不再使用
+ * - `mihomoOnly`：该规则依赖 mihomo 扩展语法（PROCESS-* / GEOSITE / RULE-SET），
+ *   通用规则模式下不生成，否则其他内核会因为不认识的规则类型拒绝整份配置
  */
 export interface ProxyGroupRule {
   id: string;
@@ -36,6 +38,8 @@ export interface ProxyGroupRule {
   downloadCdn?: boolean;
   /** 该规则不受分组开关影响，始终生成（本地回环、进程直连） */
   always?: boolean;
+  /** 依赖 mihomo 扩展语法，通用规则模式下跳过 */
+  mihomoOnly?: boolean;
 }
 
 /**
@@ -90,17 +94,19 @@ export const PROXY_GROUP_MODULES: ProxyGroupModule[] = [
     rules: [
       { id: "loopback-v4", name: "本地回环 IPv4", text: "IP-CIDR,127.0.0.0/8", policyTarget: "DIRECT", noResolve: true, always: true },
       { id: "loopback-v6", name: "本地回环 IPv6", text: "IP-CIDR,::1/128", policyTarget: "DIRECT", noResolve: true, always: true },
-      { id: "proc-leigod", name: "雷神加速器（按路径）", text: "PROCESS-PATH-REGEX,(?i)leigod", policyTarget: "DIRECT", always: true },
-      { id: "proc-apex", name: "APEX 本体", text: "PROCESS-NAME,r5apex_dx12.exe", policyTarget: "DIRECT", always: true },
-      { id: "proc-apex-eac", name: "EAC 启动器", text: "PROCESS-NAME,start_protected_game.exe", policyTarget: "DIRECT", always: true },
-      { id: "proc-apex-eac-svc", name: "EAC 服务", text: "PROCESS-NAME,EasyAntiCheat_EOS.exe", policyTarget: "DIRECT", always: true },
-      { id: "geo-private", name: "私有网络域名", text: "GEOSITE,private" },
-      { id: "geo-onedrive", name: "OneDrive", text: "GEOSITE,onedrive" },
-      { id: "geo-microsoft-cn", name: "微软中国", text: "GEOSITE,microsoft@cn" },
-      { id: "geo-games-cn", name: "国内游戏平台", text: "GEOSITE,category-games@cn" },
-      { id: "geo-cn", name: "国内域名", text: "GEOSITE,cn" },
-      { id: "geoip-private", name: "私有网段", text: "GEOIP,private", noResolve: true },
-      { id: "geoip-cn", name: "国内 IP", text: "GEOIP,cn" },
+      // 进程匹配是 mihomo 独有能力：通用规则模式下跳过
+      { id: "proc-leigod", name: "雷神加速器（按路径）", text: "PROCESS-PATH-REGEX,(?i)leigod", policyTarget: "DIRECT", always: true, mihomoOnly: true },
+      { id: "proc-apex", name: "APEX 本体", text: "PROCESS-NAME,r5apex_dx12.exe", policyTarget: "DIRECT", always: true, mihomoOnly: true },
+      { id: "proc-apex-eac", name: "EAC 启动器", text: "PROCESS-NAME,start_protected_game.exe", policyTarget: "DIRECT", always: true, mihomoOnly: true },
+      { id: "proc-apex-eac-svc", name: "EAC 服务", text: "PROCESS-NAME,EasyAntiCheat_EOS.exe", policyTarget: "DIRECT", always: true, mihomoOnly: true },
+      // GEOSITE / GEOIP 依赖 geosite.dat / geoip.dat 数据源，非 mihomo 内核没有等价物
+      { id: "geo-private", name: "私有网络域名", text: "GEOSITE,private", mihomoOnly: true },
+      { id: "geo-onedrive", name: "OneDrive", text: "GEOSITE,onedrive", mihomoOnly: true },
+      { id: "geo-microsoft-cn", name: "微软中国", text: "GEOSITE,microsoft@cn", mihomoOnly: true },
+      { id: "geo-games-cn", name: "国内游戏平台", text: "GEOSITE,category-games@cn", mihomoOnly: true },
+      { id: "geo-cn", name: "国内域名", text: "GEOSITE,cn", mihomoOnly: true },
+      { id: "geoip-private", name: "私有网段", text: "GEOIP,private", noResolve: true, mihomoOnly: true },
+      { id: "geoip-cn", name: "国内 IP", text: "GEOIP,cn", mihomoOnly: true },
     ],
   },
   {
@@ -116,6 +122,8 @@ export const PROXY_GROUP_MODULES: ProxyGroupModule[] = [
         id: "ad-set",
         name: "广告域名集合（blackmatrix7 AdvertisingLite）",
         text: `RULE-SET,${BUILTIN_RULE_PROVIDER_ID}`,
+        // RULE-SET + 远程 .txt 规则集在非 mihomo 内核里没有等价实现
+        mihomoOnly: true,
       },
     ],
   },
@@ -128,9 +136,9 @@ export const PROXY_GROUP_MODULES: ProxyGroupModule[] = [
     groupType: "select",
     members: [{ module: "auto" }, { module: "select" }, "DIRECT"],
     rules: [
-      { id: "proc-steam", name: "Steam 主程序", text: "PROCESS-NAME,steam.exe" },
-      { id: "proc-steam-web", name: "Steam 内嵌浏览器", text: "PROCESS-NAME,steamwebhelper.exe" },
-      { id: "proc-steam-svc", name: "Steam 后台服务", text: "PROCESS-NAME,steamservice.exe" },
+      { id: "proc-steam", name: "Steam 主程序", text: "PROCESS-NAME,steam.exe", mihomoOnly: true },
+      { id: "proc-steam-web", name: "Steam 内嵌浏览器", text: "PROCESS-NAME,steamwebhelper.exe", mihomoOnly: true },
+      { id: "proc-steam-svc", name: "Steam 后台服务", text: "PROCESS-NAME,steamservice.exe", mihomoOnly: true },
       { id: "cdn-akamaihd", name: "Steam CDN (Akamai)", text: "DOMAIN,steamcdn-a.akamaihd.net", downloadCdn: true },
       { id: "cdn-steampipe", name: "Steam CDN (SteamPipe)", text: "DOMAIN,steampipe.akamaized.net", downloadCdn: true },
       { id: "cdn-steampipe-kr", name: "Steam CDN (韩国)", text: "DOMAIN,steampipe-kr.akamaized.net", downloadCdn: true },
@@ -163,7 +171,7 @@ export const PROXY_GROUP_MODULES: ProxyGroupModule[] = [
       { id: "domain-valve-net", name: "Valve 网络", text: "DOMAIN-SUFFIX,valve.net" },
       { id: "domain-valvesoftware", name: "Valve 官网", text: "DOMAIN-SUFFIX,valvesoftware.com" },
       { id: "domain-s-team", name: "s.team", text: "DOMAIN-SUFFIX,s.team" },
-      { id: "geosite-steam", name: "Steam 域名合集", text: "GEOSITE,steam" },
+      { id: "geosite-steam", name: "Steam 域名合集", text: "GEOSITE,steam", mihomoOnly: true },
     ],
   },
 ];
@@ -234,9 +242,9 @@ export const BUILTIN_RULE_ORDER: string[] = [
  * GEO 兜底段的补充规则：不在分组对象里（分组只能挂自己的规则），
  * 但同样属于内置规则，键格式与 `BUILTIN_RULE_ORDER` 一致。
  */
-export const BUILTIN_EXTRA_RULES: Array<{ key: string; name: string; text: string; noResolve?: boolean }> = [
-  { key: "auto:geo-non-cn", name: "非中国域名", text: "GEOSITE,geolocation-!cn" },
-  { key: "auto:geoip-telegram", name: "Telegram IP", text: "GEOIP,telegram" },
+export const BUILTIN_EXTRA_RULES: Array<{ key: string; name: string; text: string; noResolve?: boolean; mihomoOnly?: boolean }> = [
+  { key: "auto:geo-non-cn", name: "非中国域名", text: "GEOSITE,geolocation-!cn", mihomoOnly: true },
+  { key: "auto:geoip-telegram", name: "Telegram IP", text: "GEOIP,telegram", mihomoOnly: true },
 ];
 
 /** 全部内置规则键（`module:<分组id>:<规则id>`），配置校验与 UI 保留名都基于它 */

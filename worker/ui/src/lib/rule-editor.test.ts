@@ -4,6 +4,7 @@ import { generateClashConfig } from "@subboost/core/generator";
 import { nodeRenameKey } from "@subboost/core/node-rename-key";
 import { buildGenerateOptionsFromConfig } from "@subboost/core/subscription/config-utils";
 import { ALL_RULES } from "@subboost/core/rules-database";
+import { resolveFullRuleOrder } from "@subboost/core/generator/rules";
 import {
   LOCKED_MODULE_IDS,
   buildModuleToggleGroups,
@@ -28,8 +29,12 @@ import {
   type ConfigRecord,
 } from "./rule-editor";
 
+/**
+ * 这一组用例断言的是 mihomo 完整规则表（含进程规则、GEOSITE/GEOIP、RULE-SET），
+ * 所以基线显式用 Clash 专用模式；通用模式的差异单独在文件末尾的 describe 里覆盖。
+ */
 function defaultConfig(): ConfigRecord {
-  return buildDefaultUserConfig("standard") as unknown as ConfigRecord;
+  return { ...(buildDefaultUserConfig("standard") as unknown as ConfigRecord), ruleMode: "clash-meta" };
 }
 
 function keysOf(config: ConfigRecord): string[] {
@@ -583,5 +588,37 @@ describe("custom rule validation", () => {
     expect(validateCustomRuleInput({ ...DIRECT_RULE, value: "EXAMPLE.com" }, config)).toContain("相同");
     expect(validateCustomRuleInput(DIRECT_RULE, config, id)).toBeNull();
     expect(validateCustomRuleInput({ ...DIRECT_RULE, target: "REJECT" }, config)).toBeNull();
+  });
+});
+
+describe("规则模式对编辑器视图的影响", () => {
+  /** 通用模式基线：默认配置把 ruleMode 换成 generic */
+  function genericConfig(overrides: ConfigRecord = {}): ConfigRecord {
+    return { ...defaultConfig(), ruleMode: "generic", ...overrides };
+  }
+
+  it("通用模式不出现 PROCESS-* / GEOSITE / GEOIP / RULE-SET，并报告被跳过的条数", () => {
+    const view = buildRuleEditorView(genericConfig());
+    const texts = [...view.rows.map((row) => row.text), view.matchText];
+
+    expect(texts.some((text) => /^(?:PROCESS-|GEOSITE,|GEOIP,|RULE-SET,)/u.test(text))).toBe(false);
+    // 通用模式仍保留本地回环与域名规则
+    expect(texts).toContain("IP-CIDR,127.0.0.0/8,DIRECT,no-resolve");
+    expect(texts).toContain("DOMAIN-SUFFIX,steamcommunity.com,Steam 代理");
+    expect(view.clashOnlyHidden).toBeGreaterThan(0);
+    // 编辑器视图与真正生成出来的规则一致
+    expect(editorLines(genericConfig())).toEqual(generatedLines(genericConfig()));
+  });
+
+  it("Clash 专用模式下没有隐藏条目", () => {
+    expect(buildRuleEditorView(defaultConfig()).clashOnlyHidden).toBe(0);
+  });
+
+  it("切换模式不改动 ruleOrder 里的键集合", () => {
+    // 键集合与模式无关：通用模式只是少生成几条，不会把键从顺序里挤掉
+    const generic = buildRuleEditorView(genericConfig()).rows.map((row) => row.key);
+    const clash = buildRuleEditorView(defaultConfig()).rows.map((row) => row.key);
+    expect(clash.filter((key) => !generic.includes(key)).every((key) => key.startsWith("module:") || key.startsWith("custom-rule-set:"))).toBe(true);
+    expect(clash).toContain("module:ad:ad-set");
   });
 });

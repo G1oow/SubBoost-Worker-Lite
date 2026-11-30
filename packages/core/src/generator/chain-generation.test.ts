@@ -341,7 +341,9 @@ describe("出口组的前置成员", () => {
 
 describe("链规则集的规则提供者", () => {
   it("目标指向链的规则集照常生成 provider，即使存在停用的自定义分组", () => {
+    // rule-providers 只在 Clash 专用模式输出，这条用例断言的正是该模式
     const config = generate([chainEntry()], {
+      ruleMode: "clash-meta",
       customProxyGroups: [
         {
           id: "custom-off",

@@ -169,7 +169,59 @@ describe("Steam 路由", () => {
 
   it("说明写明内置清单的规模", () => {
     renderSection();
-    expect(screen.getByText(/内置 11 个 Steam\/Valve 域名、21 个下载 CDN、3 个进程规则/u)).toBeTruthy();
+    expect(
+      screen.getByText(/通用模式下生效 11 个 Steam\/Valve 域名与 21 个下载 CDN；另有 3 条进程规则只在 Clash 专用模式生成/u)
+    ).toBeTruthy();
+  });
+});
+
+describe("规则模式", () => {
+  it("默认是通用规则，切换到 Clash 专用写入 ruleMode 并清掉旧 dnsMode", () => {
+    // 只有旧字段时按旧字段回显：先去掉默认值里的 ruleMode
+    const { onChange } = renderSection({ ruleMode: undefined, dnsMode: "clash-meta" });
+    const tabs = screen.getByRole("tablist", { name: "规则模式" });
+    const [generic, clash] = within(tabs).getAllByRole("tab");
+    // 旧字段被读取：dnsMode: "clash-meta" 回显成 Clash 专用
+    expect(clash!.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByText(/当前是 Clash 专用/u)).toBeTruthy();
+
+    fireEvent.click(generic!);
+    expect(lastConfig(onChange).ruleMode).toBe("generic");
+    expect(lastConfig(onChange)).not.toHaveProperty("dnsMode");
+    expect(screen.getByText(/当前是通用规则/u)).toBeTruthy();
+  });
+
+  it("已保存为 generic 时默认停在通用规则", () => {
+    const { onChange } = renderSection({ ruleMode: "generic" });
+    const tabs = screen.getByRole("tablist", { name: "规则模式" });
+    const [generic, clash] = within(tabs).getAllByRole("tab");
+    expect(generic!.getAttribute("aria-selected")).toBe("true");
+
+    fireEvent.click(clash!);
+    expect(lastConfig(onChange).ruleMode).toBe("clash-meta");
+    expect(lastConfig(onChange)).not.toHaveProperty("dnsMode");
+  });
+
+  it("无法识别的历史值按通用规则回显，不误报成 Clash 专用", () => {
+    renderSection({ dnsMode: "legacy-mode" });
+    const tabs = screen.getByRole("tablist", { name: "规则模式" });
+    const [generic] = within(tabs).getAllByRole("tab");
+    expect(generic!.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByText(/当前是通用规则/u)).toBeTruthy();
+  });
+
+  it("通用模式下 Clash 专用分区置灰但配置保留", () => {
+    const { onChange } = renderSection({ manualProcessRules: ["steam.exe"] });
+
+    expect(screen.getByText(/当前未启用 Clash 专用/u)).toBeTruthy();
+    // 进程规则仍显示在清单里（chips 是原始输入），只是不会生成
+    expect(screen.getByRole("button", { name: "删除进程规则 steam.exe" })).toBeTruthy();
+    expect(screen.getByRole("switch", { name: /防 DNS 泄露/u })).toHaveProperty("disabled", true);
+
+    // 切到 Clash 专用：不写任何规则相关的改动，只改模式
+    fireEvent.click(within(screen.getByRole("tablist", { name: "规则模式" })).getAllByRole("tab")[1]!);
+    expect(lastConfig(onChange).ruleMode).toBe("clash-meta");
+    expect(lastConfig(onChange).manualProcessRules).toEqual(["steam.exe"]);
   });
 });
 
@@ -246,7 +298,7 @@ describe("规则集", () => {
 });
 
 describe("最终规则预览", () => {
-  it("默认收起，展开后按行号列出规则，MATCH 固定在最后", () => {
+  it("通用模式默认收起，展开后按行号列出规则，MATCH 固定在最后", () => {
     renderSection();
     const toggle = screen.getByRole("button", { name: "展开预览" });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
@@ -259,9 +311,26 @@ describe("最终规则预览", () => {
       .getAllByRole("listitem")
       .map((row) => row.textContent ?? "");
     expect(rows.length).toBeGreaterThan(10);
-    expect(rows.some((row) => row.includes("RULE-SET,广告集合_rules,广告拦截"))).toBe(true);
+    // 通用模式不出现任何 mihomo 专属语法
+    expect(rows.some((row) => row.includes("RULE-SET"))).toBe(false);
+    expect(rows.some((row) => row.includes("GEOSITE"))).toBe(false);
+    expect(rows.some((row) => row.includes("PROCESS-"))).toBe(false);
     expect(rows[rows.length - 1]).toContain("MATCH,");
+    // 被跳过的 Clash 专用规则要说明清楚，不是静默丢弃
+    expect(screen.getByText(/另有 \d+ 条 Clash 专用规则不在这个列表里/u)).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "收起预览" }));
+  });
+
+  it("Clash 专用模式下预览包含 RULE-SET 与进程规则", () => {
+    renderSection({ ruleMode: "clash-meta" });
+    fireEvent.click(screen.getByRole("button", { name: "展开预览" }));
+    const rows = within(screen.getByRole("list", { name: "最终规则预览" }))
+      .getAllByRole("listitem")
+      .map((row) => row.textContent ?? "");
+
+    expect(rows.some((row) => row.includes("RULE-SET,广告集合_rules,广告拦截"))).toBe(true);
+    expect(rows.some((row) => row.includes("PROCESS-NAME,steam.exe"))).toBe(true);
+    expect(screen.queryByText(/另有 \d+ 条 Clash 专用规则不在这个列表里/u)).toBeNull();
   });
 });

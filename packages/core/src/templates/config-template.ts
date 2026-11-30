@@ -1,6 +1,7 @@
 import { BUILTIN_RULE_KEYS as BUILTIN_RULE_KEY_LIST, PROXY_GROUP_MODULES } from "@subboost/core/generator/proxy-groups";
 import { normalizePersistedRuleOrder } from "@subboost/core/generator/rules";
 import { ensureCustomRuleId, isCustomRuleType } from "@subboost/core/rules/custom-rule-utils";
+import { isRuleMode } from "@subboost/core/generator/dns";
 import { resolveProxyGroupAdvancedModeEnabled } from "@subboost/core/proxy-group-advanced-mode";
 import { normalizeProxyGroupAdvancedConfig } from "@subboost/core/proxy-group-advanced";
 import { normalizeProxyGroupTargetRef } from "@subboost/core/proxy-group-targets";
@@ -19,6 +20,8 @@ import {
   type ProxyGroupRuleTarget,
   type ProxyGroupGroupType,
   type TemplateType,
+  type DnsMode,
+  type RuleMode,
 } from "@subboost/core/types/config";
 import type { DialerProxyGroup, SubBoostTemplateConfig } from "@subboost/core/types/template-config";
 
@@ -96,6 +99,9 @@ export function validateSubBoostTemplateConfig(value: unknown): ValidationResult
   if (!ruleProviderBaseUrl.ok) return ruleProviderBaseUrl;
   const cnIpNoResolve = parseOptionalBoolean(value.cnIpNoResolve, "cnIpNoResolve");
   if (!cnIpNoResolve.ok) return cnIpNoResolve;
+  // ruleMode 是唯一事实来源；历史模板只写了 dnsMode 时按它迁移
+  const ruleMode = parseRuleMode(value.ruleMode ?? value.dnsMode);
+  if (!ruleMode.ok) return ruleMode;
   const experimentalCnUseCnRuleSet = parseOptionalBoolean(
     value.experimentalCnUseCnRuleSet,
     "experimentalCnUseCnRuleSet"
@@ -117,6 +123,8 @@ export function validateSubBoostTemplateConfig(value: unknown): ValidationResult
     builtinRuleEdits: ruleModel.builtinRuleEdits,
     proxyGroupNameOverrides: proxyGroupNameOverrides.value,
     ruleOrder: ruleOrder.value,
+    // 排序归一化必须按同一模式过滤规则键，否则通用模式会把专属键当成未知键丢掉
+    ruleMode: ruleMode.value,
   });
 
   return {
@@ -141,6 +149,7 @@ export function validateSubBoostTemplateConfig(value: unknown): ValidationResult
       steamViaProxy: steamViaProxy.value ?? true,
       steamDownloadViaProxy: steamDownloadViaProxy.value ?? false,
       ruleOrder: normalizedRuleOrder,
+      ...(ruleMode.value !== undefined ? { ruleMode: ruleMode.value } : {}),
       ...(cnIpNoResolve.value !== undefined ? { cnIpNoResolve: cnIpNoResolve.value } : {}),
       ...(experimentalCnUseCnRuleSet.value !== undefined
         ? { experimentalCnUseCnRuleSet: experimentalCnUseCnRuleSet.value }
@@ -216,6 +225,13 @@ function parseOptionalBoolean(
 ): { ok: true; value?: boolean } | { ok: false; error: string } {
   if (value === undefined) return { ok: true, value: undefined };
   if (typeof value !== "boolean") return invalid(`${field} 必须是布尔值`);
+  return { ok: true, value };
+}
+
+/** 规则与 DNS 模式：只接受 generic / clash-meta，缺省表示未指定（按 generic 生成） */
+function parseRuleMode(value: unknown): { ok: true; value?: RuleMode } | { ok: false; error: string } {
+  if (value === undefined) return { ok: true, value: undefined };
+  if (!isRuleMode(value)) return invalid("ruleMode 只能是 generic 或 clash-meta");
   return { ok: true, value };
 }
 

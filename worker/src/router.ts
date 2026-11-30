@@ -632,11 +632,11 @@ function matchesETag(ifNoneMatch: string | null, etag: string): boolean {
   });
 }
 
-type SubscriptionFormat = "yaml" | "age" | "age-armor";
+type SubscriptionFormat = "yaml" | "age" | "age-armor" | "b64";
 
-/** `?format=` 只认这两个加密格式；其余值（含乱填）一律按默认 YAML 处理 */
+/** `?format=` 只认这三个非默认取值；其余值（含乱填）一律按默认 YAML 处理 */
 function parseSubscriptionFormat(value: string | null): SubscriptionFormat {
-  return value === "age" || value === "age-armor" ? value : "yaml";
+  return value === "age" || value === "age-armor" || value === "b64" ? value : "yaml";
 }
 
 type SubscriptionEntry = {
@@ -658,10 +658,10 @@ type SubscriptionEntry = {
  */
 async function handleSubscription(request: Request, entry: SubscriptionEntry): Promise<Response> {
   const isHead = request.method.toUpperCase() === "HEAD";
-  // 只出密文模式：配了合法公钥且显式打开 AGE_ONLY 才生效
+  // 只出密文模式：配了合法公钥且显式打开 AGE_ONLY 才生效；明文 YAML 与分享链接都拒绝
   const encryptedOnly = entry.age.status === "ok" && entry.age.only;
 
-  if (encryptedOnly && entry.format === "yaml") {
+  if (encryptedOnly && entry.format !== "age" && entry.format !== "age-armor") {
     // 在查订阅之前就拒绝，不泄漏某条订阅是否存在
     return textResponse("Encrypted output only", 403, undefined, isHead);
   }
@@ -708,7 +708,7 @@ async function handleSubscription(request: Request, entry: SubscriptionEntry): P
     );
   }
 
-  if (entry.format !== "yaml") {
+  if (entry.format === "age" || entry.format === "age-armor") {
     if (entry.age.status === "disabled") {
       return textResponse("Age recipient not configured", 503, undefined, isHead);
     }
@@ -732,13 +732,17 @@ async function handleSubscription(request: Request, entry: SubscriptionEntry): P
     return textResponse("No nodes available", 503, { "Retry-After": "600" }, isHead);
   }
 
-  if (entry.age.status === "ok" && entry.format !== "yaml") {
+  if (entry.age.status === "ok" && (entry.format === "age" || entry.format === "age-armor")) {
     return await buildAgeSubscriptionResponse(
       result,
       entry.age.recipients,
       entry.format,
       isHead
     );
+  }
+
+  if (entry.format === "b64") {
+    return buildShareLinksSubscriptionResponse(result, isHead);
   }
 
   const etag = await buildCacheETag(result.cache);
@@ -791,6 +795,34 @@ async function buildAgeSubscriptionResponse(
   // Uint8Array 在运行时就是合法的 BodyInit，只是 TS 6 的泛型把 buffer 类型收得过窄
   const payload = isHead ? null : (body as BodyInit);
   return withSecurityHeaders(new Response(payload, { status: 200, headers }));
+}
+
+/**
+ * 分享链接订阅（`?format=b64`）：整段 Base64，解码后一行一个节点链接。
+ *
+ * 给只认分享链接的客户端用（v2rayN / v2rayNG / Shadowrocket）：它们按 `ss://`
+ * `vmess://` 这类前缀分派解析器，喂 Clash YAML 会「导入成功但节点列表为空」。
+ * 不发 ETag：正文是 YAML 的派生物，节点没变时客户端多拉一次也只是几十 KB。
+ */
+function buildShareLinksSubscriptionResponse(
+  result: Extract<GetOrGenerateResult, { kind: "ok" }>,
+  isHead: boolean
+): Response {
+  const body = result.cache.shareLinks ?? "";
+  // 一个节点都序列化不了（wireguard / 无源订阅的占位节点）：与 no-nodes 一样回 503，
+  // 让客户端继续用旧配置，而不是拿一份空订阅把节点列表清空。
+  if (!body) return textResponse("No nodes available", 503, { "Retry-After": "600" }, isHead);
+
+  const headers = buildSubscriptionResponseHeaders(result.sub.name, result.info ?? {}, {
+    cacheControl: "private, no-cache",
+    cacheExpirySeconds: 43200,
+    autoUpdateIntervalSeconds: 43200,
+    isAdmin: false,
+    fileNameSuffix: ".txt",
+  });
+  headers["content-type"] = "text/plain;charset=utf-8";
+  headers["x-robots-tag"] = "noindex";
+  return withSecurityHeaders(new Response(isHead ? null : body, { status: 200, headers }));
 }
 
 export async function route(

@@ -270,6 +270,7 @@ describe("validateSubBoostTemplateConfig field validation", () => {
       error: "allowLan 必须是布尔值",
     });
     expectInvalid({ cnIpNoResolve: "yes" as never }, "cnIpNoResolve 必须是布尔值");
+    expectInvalid({ ruleMode: "mihomo" as never }, "ruleMode 只能是 generic 或 clash-meta");
     expectInvalid(
       { experimentalCnUseCnRuleSet: "yes" as never },
       "experimentalCnUseCnRuleSet 必须是布尔值"

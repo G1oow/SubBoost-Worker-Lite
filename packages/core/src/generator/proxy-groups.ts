@@ -13,6 +13,7 @@ import type {
   ProxyGroup,
   ProxyGroupAdvancedConfig,
   ProxyGroupGroupType,
+  RuleMode,
   RuleProvider,
 } from "@subboost/core/types/config";
 import { resolveProxyGroupMembers } from "@subboost/core/proxy-group-advanced";
@@ -68,6 +69,8 @@ export interface ProxyGroupGenerateOptions {
   chainMemberPlan?: ChainMemberPlan;
   /** 启用的链：成员引用时把 chain:<id> 认成出口组名 */
   chainGroups?: ChainGroupRef[];
+  /** 生成模式：通用模式不输出 rule-providers（RULE-SET 只有 mihomo 支持） */
+  ruleMode?: RuleMode;
 }
 
 /** @deprecated Use `ProxyGroupGenerateOptions`; retained for 2.x source compatibility. */
@@ -469,10 +472,23 @@ export function generateProxyGroups(options: ProxyGroupGenerateOptions): ProxyGr
 
 /**
  * 生成规则提供者配置
+ *
+ * `rule-providers` 只在 Clash 专用模式输出：它服务的 RULE-SET 规则本身就是 mihomo 扩展语法，
+ * 通用模式既不生成这些规则，也就不该留下没人引用的规则集配置。
+ *
+ * 省略 `ruleMode` 时按 `clash-meta` 处理：这个函数在 1.9.0 之前只有 Clash 一种形态，
+ * 保留旧默认值能让直接调用它的测试与工具不必逐个补参数。
  */
 export function generateRuleProviders(options: ProxyGroupGenerateOptions): Record<string, RuleProvider> {
-  const { enabledModules, ruleProviderBaseUrl, customRuleSets = [], customProxyGroups = [] } = options;
+  const {
+    enabledModules,
+    ruleProviderBaseUrl,
+    customRuleSets = [],
+    customProxyGroups = [],
+    ruleMode = "clash-meta",
+  } = options;
   const providers: Record<string, RuleProvider> = {};
+  if (ruleMode !== "clash-meta") return providers;
   const enabledSet = new Set(enabledModules);
 
   // 内置规则集：只有广告域名集合一个（blackmatrix7 的纯域名列表，behavior: domain）

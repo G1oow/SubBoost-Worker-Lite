@@ -37,6 +37,45 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.9.0",
+    date: "2026-12-01",
+    title: "规则页按内核兼容性重写：通用规则 / Clash 专用双模式",
+    sections: [
+      {
+        label: "新增",
+        items: [
+          "生成配置 → 规则 新增「规则模式」卡片，用「通用规则 / Clash 专用」分段控件切换整页输出，两个模式互斥。",
+          "页面按内核兼容性重新分区：通用规则区放域名覆写、Steam 路由与自定义规则，Clash 专用区放防 DNS 泄露、进程规则与规则集。",
+          "规则预览会说明当前模式下有多少条 Clash 专用规则未生成，以及切回专用模式即可恢复。",
+          "订阅新增 `?format=b64` 输出：把节点写成 `ss://` / `vmess://` / `vless://` / `trojan://` / `hysteria2://` / `tuic://` 分享链接，一行一个再整体 Base64，供 v2rayN、v2rayNG、Shadowrocket 等只认分享链接的客户端导入；没有分享链接形态的节点（wireguard / snell / mieru 等）会被跳过。",
+          "分享弹窗新增「Base64 订阅链接（V2rayN使用）」入口，一键复制 Base64 订阅链接，短链同样支持。",
+        ],
+      },
+      {
+        label: "修复",
+        items: [
+          "修复「一键导入」里 v2rayNG 导入成功但节点列表为空的问题：深链现在指向 `?format=b64` 输出，客户端拿到的是一行一个的分享链接，而不是它不认识的 Clash YAML。",
+        ],
+      },
+      {
+        label: "变更",
+        items: [
+          "默认改为通用规则：订阅里只输出 DOMAIN / IP-CIDR / MATCH，不再包含 `PROCESS-*`、`GEOSITE`、`GEOIP`、`RULE-SET`、`rule-providers`、`dns` 段，也不输出 `find-process-mode` 与 `geodata-*` / `geox-url` 这些 mihomo 扩展字段，sing-box、Clash Premium、Stash、v2rayNG 等内核都能直接导入。",
+          "切到 Clash 专用后恢复原来的完整输出：进程规则、GEO 规则集、广告 RULE-SET 与内置 fake-ip + DoH 防泄露 DNS。",
+          "两个模式下这些配置都原样保留，切换只是决定生不生成，不会删除已填写的条目。",
+          "「高级 JSON」里把 `dnsYaml` 写成非空时，仍由你接管整段基础配置，规则模式里的 DNS 部分不生效。",
+        ],
+      },
+      {
+        label: "升级注意",
+        items: [
+          "此前依赖内置 fake-ip 与 DoH 分流防污染的用户，升级后订阅里会缺少 `dns` 段，需要把「生成配置 → 规则」的模式切到「Clash 专用」，或写入自定义 `dnsYaml`。",
+          "配置里的 `dnsMode` 字段已被 `ruleMode` 取代；旧值仍会被读取，但下次在页面上切换模式时会改写成 `ruleMode`。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.8.1",
     date: "2026-11-30",
     title: "修复一键部署在已绑定 KV 时构建失败",

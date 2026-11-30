@@ -1,6 +1,7 @@
 import { normalizeManualDomainList, normalizeManualProcessList } from "@subboost/core/rules/manual-domains";
 import type { GenerateOptions } from "@subboost/core/generator";
 import { normalizePersistedRuleOrder } from "@subboost/core/generator/rules";
+import { resolveRuleMode } from "@subboost/core/generator/dns";
 import type { DialerProxyGroup } from "@subboost/core/types/template-config";
 import type { ParsedNode } from "@subboost/core/types/node";
 import {
@@ -357,6 +358,8 @@ export function buildGenerateOptionsFromConfig(
   const customRuleSets = ruleModel.customRuleSets;
   const builtinRuleEdits = ruleModel.builtinRuleEdits;
   const dnsYaml = typeof config.dnsYaml === "string" ? config.dnsYaml : undefined;
+  // ruleMode 是唯一事实来源；只写了旧 dnsMode 的配置按它迁移
+  const ruleMode = resolveRuleMode(config);
   const ruleProviderBaseUrl =
     typeof config.ruleProviderBaseUrl === "string" && config.ruleProviderBaseUrl.trim().startsWith("http")
       ? config.ruleProviderBaseUrl.trim()
@@ -402,6 +405,7 @@ export function buildGenerateOptionsFromConfig(
     ...(typeof config.steamDownloadViaProxy === "boolean"
       ? { steamDownloadViaProxy: config.steamDownloadViaProxy }
       : {}),
+    ruleMode,
     ...(ruleOrder.length > 0 ? { ruleOrder } : {}),
     ...(dnsYaml !== undefined ? { dnsYaml } : {}),
     ...(ruleProviderBaseUrl ? { ruleProviderBaseUrl } : {}),
