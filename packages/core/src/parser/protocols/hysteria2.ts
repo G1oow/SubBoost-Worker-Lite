@@ -14,13 +14,15 @@ function parseHopIntervalParam(params: URLSearchParams, keys: string[]): number 
   for (const key of keys) {
     const raw = params.get(key)?.trim();
     if (!raw) continue;
-    if (/^\d+$/.test(raw)) {
-      const value = Number.parseInt(raw, 10);
-      if (Number.isFinite(value) && value > 0) return value;
+    // v2rayN 把 HopInterval 存成带单位的字符串（`30s`），mihomo 只认秒数，去掉尾部单位再解析
+    const value = raw.replace(/s$/i, "");
+    if (/^\d+$/.test(value)) {
+      const parsed = Number.parseInt(value, 10);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
       continue;
     }
 
-    const range = /^(\d+)-(\d+)$/.exec(raw);
+    const range = /^(\d+)-(\d+)$/.exec(value);
     if (!range) continue;
     const min = Number.parseInt(range[1], 10);
     const max = Number.parseInt(range[2], 10);

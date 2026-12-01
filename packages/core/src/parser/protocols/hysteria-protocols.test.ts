@@ -71,6 +71,15 @@ describe("Hysteria protocol parsers", () => {
     });
   });
 
+  it("accepts the unit suffix v2rayN writes into hop-interval", () => {
+    expect(parseHysteria2("hy2://secret@192.0.2.58:443?hop-interval=30s")).toMatchObject({
+      "hop-interval": 30,
+    });
+    expect(parseHysteria2("hy2://secret@192.0.2.59:443?hop_interval=15-30s")).toMatchObject({
+      "hop-interval": "15-30",
+    });
+  });
+
   it("parses Hysteria2 port ranges, query aliases, and salamander obfs", () => {
     const ranged = parseHysteria2(
       "hysteria2://secret@hy2.example.com:1000-1002?obfs=salamander&obfs_password=mask&upmbps=20&downmbps=30&hop-interval=10#Ports"
