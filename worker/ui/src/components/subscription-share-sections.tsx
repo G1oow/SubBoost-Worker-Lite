@@ -58,6 +58,15 @@ export function ImportLinksSection({
         label="Base64 订阅链接"
         description="一行一个标准分享链接，v2rayNG / Shadowrocket 等只认分享链接的客户端用它；端口跳跃间隔与上下行带宽不在标准链接里。"
       />
+      {/*
+        「节点排序」只决定输出顺序，决定不了客户端列表：v2rayN 是两趟导入（先标准链接、
+        再 v2rayn:// 内部格式），且更新订阅时不会重排已有条目。与其让用户以为排序失效，
+        不如把这条限制写在拿链接的地方（方案 c，不为此改造输出格式）。
+      */}
+      <p className="text-2xs leading-relaxed text-fg-45">
+        客户端里的节点顺序由客户端自己决定：v2rayN 先导入标准分享链接、再导入内部格式节点，
+        更新订阅也不会重排已有条目，因此可能与「节点排序」画布不一致；YAML 订阅仍按画布顺序输出。
+      </p>
     </div>
   );
 }

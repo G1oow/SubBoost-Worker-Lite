@@ -1,5 +1,7 @@
 import yaml from "js-yaml";
 import { describe, expect, it, vi } from "vitest";
+import { nodeRenameKey } from "@subboost/core/node-rename-key";
+import { parseNodeLink } from "@subboost/core/parser";
 import { decryptAgeFile } from "@subboost/server-core/crypto/age";
 import { dearmorAge } from "@subboost/server-core/crypto/age-armor";
 import { bech32Encode, encodeAgeRecipient } from "@subboost/server-core/crypto/bech32";
@@ -82,7 +84,7 @@ describe("router auth", () => {
     const response = await route(apiRequest("/api/state"), h.env, h.deps);
     expect(response.status).toBe(200);
     const body = (await response.json()) as Record<string, unknown>;
-    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.9.5" });
+    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.9.6" });
     expect(body.configIsDefault).toBe(true);
     expect(body.status).toBeNull();
     expect(response.headers.get("cache-control")).toBe("no-store");
@@ -1174,6 +1176,66 @@ describe("router share-link (b64) output", () => {
       Sni: "hy2.example.com",
       ProtoExtraObj: { Ports: "50000-51000", HopInterval: "30", UpMbps: 50, DownMbps: 200 },
     });
+  });
+
+  it("socks5 与 http 代理节点不再被分享链接格式丢掉（b64 与 v2rayn 都要有）", async () => {
+    const h = createHarness();
+    await h.store.saveSources([
+      {
+        name: "m",
+        kind: "manual",
+        manualText: [
+          `socks://Og@192.0.2.95:6666#${encodeURIComponent("演示 SOCKS")}`,
+          `http://demo-user:demo-socks-secret@192.0.2.96:8080#${encodeURIComponent("演示 HTTP")}`,
+        ].join("\n"),
+      },
+    ]);
+    const { token } = await h.store.createSubscription({ name: "socksprofile", sourceIds: [] });
+
+    for (const format of ["b64", "v2rayn"] as const) {
+      const response = await route(
+        new Request(`https://worker.example.com/sub/${token}?format=${format}`),
+        h.env,
+        h.deps
+      );
+      expect(response.status).toBe(200);
+      const lines = atob(await response.text()).split("\n");
+      // 顺序与源一致：socks 在前、http 在后，两条都不许丢
+      expect(lines).toHaveLength(2);
+      expect(lines[0].startsWith("socks://")).toBe(true);
+      expect(lines[0]).toContain("@192.0.2.95:6666#");
+      expect(lines[1].startsWith("http://")).toBe(true);
+      expect(lines[1]).toContain("demo-user:demo-socks-secret@192.0.2.96:8080");
+    }
+  });
+
+  it("分享链接的行顺序跟 config.nodeOrder 一致，不按协议分组", async () => {
+    const h = createHarness();
+    const ssLine = "ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ@192.0.2.10:8388#SS-A";
+    const hy2Line = "hysteria2://demo-password@192.0.2.53:8443?sni=hy2.example.com#HY2-B";
+    await h.store.saveSources([
+      { name: "m", kind: "manual", manualText: `${ssLine}\n${hy2Line}` },
+    ]);
+
+    const ssKey = nodeRenameKey(parseNodeLink(ssLine) as never);
+    const hy2Key = nodeRenameKey(parseNodeLink(hy2Line) as never);
+    expect(ssKey).not.toBe(hy2Key);
+    await h.store.putConfig({ nodeOrder: [hy2Key, ssKey] });
+    const { token } = await h.store.createSubscription({ name: "orderprofile", sourceIds: [] });
+
+    for (const format of ["b64", "v2rayn"] as const) {
+      const response = await route(
+        new Request(`https://worker.example.com/sub/${token}?format=${format}`),
+        h.env,
+        h.deps
+      );
+      expect(response.status).toBe(200);
+      const lines = atob(await response.text()).split("\n");
+      expect(lines).toHaveLength(2);
+      // 面板把 hy2 排到前面：输出必须跟着排序走，而不是按协议聚类
+      expect(lines[0]).toContain("hysteria2");
+      expect(lines[1].startsWith("ss://")).toBe(true);
+    }
   });
 });
 

@@ -185,6 +185,113 @@ describe("buildNodeShareLink / hysteria2 与 tuic", () => {
   });
 });
 
+describe("buildNodeShareLink / socks5", () => {
+  /** 测试侧独立实现的 url-safe 无填充 base64 解码，不复用生产代码 */
+  function decodeUserInfo(value: string): string {
+    const base64 = value.replace(/-/g, "+").replace(/_/g, "/");
+    return atob(base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), "="));
+  }
+
+  it("v2rayN 形态：userinfo 是 base64(user:pass)，名称走 fragment", () => {
+    const link = expectRoundTrip(
+      `socks://demo-user:demo-socks-secret@192.0.2.90:1080#${encodeURIComponent("演示 SOCKS")}`
+    );
+
+    expect(link.startsWith("socks://")).toBe(true);
+    expect(link).toContain(":1080#");
+    const userInfo = link.slice("socks://".length, link.indexOf("@"));
+    expect(decodeUserInfo(userInfo)).toBe("demo-user:demo-socks-secret");
+    // 客户端会把 base64 里的 `/` 当路径分隔，`+`/`=` 也各有实现差异
+    expect(userInfo).toMatch(/^[A-Za-z0-9_-]+$/);
+    expect(link).toContain("@192.0.2.90:1080");
+    expect(link.endsWith(encodeURIComponent("演示 SOCKS"))).toBe(true);
+  });
+
+  it("无认证时写 base64(\":\")，与 v2rayN 导出的 socks://Og@… 一致", () => {
+    const link = expectRoundTrip(`socks://Og@192.0.2.91:6666#${encodeURIComponent("电脑")}`);
+    expect(link).toBe(`socks://Og@192.0.2.91:6666#${encodeURIComponent("电脑")}`);
+  });
+
+  it("凭据里出现会让标准 base64 带 `+` 的字符时仍只输出 url-safe 字符", () => {
+    // 六个 "~" 的密码会让标准 base64 出现 `+`，直接写进 authority 会被客户端截断
+    const password = "~".repeat(6);
+    const link = expectRoundTrip(`socks://user:${password}@192.0.2.92:1080#demo`);
+    const userInfo = link.slice("socks://".length, link.indexOf("@"));
+    expect(userInfo).toMatch(/^[A-Za-z0-9_-]+$/);
+    expect(decodeUserInfo(userInfo)).toBe(`user:${password}`);
+  });
+
+  it("IPv6 字面量加方括号", () => {
+    const link = expectRoundTrip(`socks://demo-user:demo-socks-secret@[2001:db8::2]:1080#demo-v6`);
+    expect(link).toContain("@[2001:db8::2]:1080");
+  });
+
+  it("socks4 与 socks5+TLS 不输出：客户端没有对应语义，写出去会「导入成功但连不上」", () => {
+    expect(
+      buildNodeShareLink({ type: "socks4", name: "演示 SOCKS4", server: "192.0.2.93", port: 1080 })
+    ).toBeNull();
+    expect(
+      buildNodeShareLink({
+        type: "socks5",
+        name: "演示 SOCKS5-TLS",
+        server: "192.0.2.94",
+        port: 1080,
+        tls: true,
+      })
+    ).toBeNull();
+  });
+});
+
+describe("buildNodeShareLink / http 与 https", () => {
+  it("标准 URL 形态：用户名密码走 userinfo，名称走 fragment", () => {
+    const link = expectRoundTrip(
+      `http://demo-user:demo-socks-secret@192.0.2.96:8080#${encodeURIComponent("演示 HTTP")}`
+    );
+
+    expect(link.startsWith("http://")).toBe(true);
+    expect(link).toContain("demo-user:demo-socks-secret@192.0.2.96:8080");
+    expect(link.endsWith(encodeURIComponent("演示 HTTP"))).toBe(true);
+  });
+
+  it("https 的 TLS 语义由 scheme 承载", () => {
+    const link = expectRoundTrip(`https://demo-user:demo-socks-secret@192.0.2.97:8443#%E6%BC%94%E7%A4%BA%20HTTPS`);
+    expect(link.startsWith("https://")).toBe(true);
+  });
+
+  it("无认证时不写 userinfo", () => {
+    const link = expectRoundTrip("http://192.0.2.98:3128#demo-http-proxy");
+    expect(link).toBe(`http://192.0.2.98:3128#${encodeURIComponent("demo-http-proxy")}`);
+  });
+
+  it("sni / 跳过证书校验 / headers 用查询串带走并在解析时读回", () => {
+    const link = expectRoundTrip(
+      `https://192.0.2.99:8443?sni=proxy.example.com&allowInsecure=1&headers=${encodeURIComponent(
+        JSON.stringify({ "User-Agent": "demo-agent" })
+      )}#demo-http-tls`
+    );
+
+    expect(link).toContain("sni=proxy.example.com");
+    expect(link).toContain("allowInsecure=1");
+    expect(link).toContain(encodeURIComponent(JSON.stringify({ "User-Agent": "demo-agent" })));
+  });
+
+  it("IPv6 字面量加方括号", () => {
+    const link = expectRoundTrip("http://demo-user:demo-socks-secret@[2001:db8::3]:8080#demo-v6");
+    expect(link).toContain("@[2001:db8::3]:8080");
+  });
+
+  it("mihomo 的 type: http + tls: true 输出成 https", () => {
+    const link = buildNodeShareLink({
+      type: "http",
+      name: "演示 HTTP-TLS",
+      server: "192.0.2.100",
+      port: 8443,
+      tls: true,
+    });
+    expect(link?.startsWith("https://")).toBe(true);
+  });
+});
+
 describe("无法表达的节点", () => {
   const unsupported = [
     { name: "演示-WG", type: "wireguard", server: "192.0.2.70", port: 51820 },
@@ -192,6 +299,8 @@ describe("无法表达的节点", () => {
     { name: "演示-Mieru", type: "mieru", server: "192.0.2.72", port: 8964 },
     { name: "演示-Direct", type: "direct" },
     { name: "演示-Relay", type: "relay", server: "192.0.2.73", port: 1, proxies: ["a", "b"] },
+    { name: "演示-SOCKS4", type: "socks4", server: "192.0.2.74", port: 1080 },
+    { name: "演示-SOCKS5-TLS", type: "socks5", server: "192.0.2.75", port: 1080, tls: true },
   ];
 
   it("返回 null，不编造链接", () => {

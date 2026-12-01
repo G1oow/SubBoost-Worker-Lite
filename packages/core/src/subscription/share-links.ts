@@ -9,13 +9,13 @@
  *   表现为「导入成功但连不上」，比直接拒绝更难排查。
  * - 名称一律 `encodeURIComponent`（fragment 里 `#` 与空格必须编码）。
  * - `ss://` 的 userinfo 用标准 base64 并去掉 `=` 填充（SIP002 + v2rayN `ToUri` 的写法）。
- * - 无法表达的节点（wireguard / snell / mieru / direct 等）返回 null，由调用方跳过。
+ * - 无法表达的节点（wireguard / snell / mieru / direct、socks4、socks5+TLS 等）返回 null，由调用方跳过。
  */
 import type { ParsedNode } from "@subboost/core/types/node";
 import { normalizeCertificateFingerprint } from "@subboost/core/mihomo/certificate-fingerprint";
 
 /** 分享链接的协议集合：与 `FmtHandler.ResolveConfig` 认识的 scheme 保持一致 */
-export type ShareLinkScheme = "ss" | "ssr" | "vmess" | "vless" | "trojan" | "hysteria2" | "tuic" | "anytls";
+export type ShareLinkScheme = "ss" | "ssr" | "vmess" | "vless" | "trojan" | "hysteria2" | "tuic" | "socks" | "http" | "https";
 
 function toBase64(text: string): string {
   if (typeof Buffer !== "undefined") return Buffer.from(text, "utf8").toString("base64");
@@ -31,6 +31,91 @@ function toBase64(text: string): string {
 /** SIP002 的 userinfo 不带填充，客户端会自行补齐 */
 function toBase64Unpadded(text: string): string {
   return toBase64(text).replace(/=+$/u, "");
+}
+
+/**
+ * url-safe 且去填充的 Base64。
+ *
+ * 标准 Base64 里的 `/` 会截断 URI 的 authority（客户端与我们的解析器都会读成
+ * 「没有端口」而把整条链接丢掉），所以放在 authority 里的 Base64 一律用 `-` / `_` 变体：
+ * v2rayN 的 `Utils.Base64Decode` 与我们的 `decodeBase64` 都认。
+ */
+function toUrlSafeBase64Unpadded(text: string): string {
+  return toBase64Unpadded(text).replace(/\+/gu, "-").replace(/\//gu, "_");
+}
+
+// ---------------------------------------------------------------------------
+// SOCKS5
+// ---------------------------------------------------------------------------
+
+/**
+ * SOCKS 的写法（改之前先看）：
+ *
+ * v2rayN 的 `SocksFmt.ToUri` 输出 `socks://<base64(Username:Password)>@host:port#名称`，
+ * 导入侧 `ResolveSocksNew` 先 `UrlDecode` 再 `Utils.Base64Decode` 还原用户名/密码。
+ * 这里用 url-safe 去填充变体（见 `toUrlSafeBase64Unpadded`）：标准 base64 里一旦出现
+ * `/`，URI 的 authority 就被截断，v2rayN 与我们的解析器都会读成「没有端口」而整条丢。
+ *
+ * 只表达 socks5：v2rayN 的 SOCKS 类型没有 socks4 与 TLS 语义，写出去会被当成明文 socks5
+ * 「导入成功但连不上」，宁可继续跳过。
+ */
+function buildSocksLink(node: Record<string, unknown>, name: string): string {
+  const server = readString(node.server);
+  const port = Number(node.port);
+  if (!server || !Number.isFinite(port) || port <= 0) {
+    throw new Error("SOCKS 节点缺少 server / port");
+  }
+
+  const username = readString(node.username);
+  const password = readString(node.password);
+  const userInfo = toUrlSafeBase64Unpadded(`${username}:${password}`);
+  return `socks://${userInfo}@${formatHost(server)}:${port}#${encodeURIComponent(name)}`;
+}
+
+// ---------------------------------------------------------------------------
+// HTTP / HTTPS 代理
+// ---------------------------------------------------------------------------
+
+/**
+ * HTTP(S) 代理的写法（改之前先看）：
+ *
+ * - 用标准 URL 形态：`http(s)://用户名:密码@地址:端口?sni=…#名称`。`https` 的 TLS 语义由 scheme
+ *   本身承载，塞不进查询串。
+ * - v2rayN 的 `FmtHandler.Resolve` 没有 HTTP 分支，根本不吃 `http://` 链接（它的 HTTP 类型
+ *   只能走 `v2rayn://` 内部格式，而那种格式没有 TLS 字段）。所以这里不追求 v2rayN 兼容：
+ *   写一条会被当成明文 HTTP 的链接比不写更糟。
+ * - 本仓库解析器与 subconverter 都认标准 URL 形态，往返可验证。
+ * - `sni` / `skip-cert-verify` / `headers` 用查询串带走，解析侧的 `applyStandardUrlQueryParams`
+ *   会把它们读回节点；其余扩展字段不写，宁缺不错。
+ *
+ * 注意：mihomo 里 `type: http` 且 `tls: true` 与 `type: https` 等价，这里统一输出成 `https://`，
+ * 再解析回来会变成 `type: https`（语义相同，字面不同）。
+ */
+function buildHttpProxyLink(
+  node: Record<string, unknown>,
+  name: string,
+  scheme: "http" | "https"
+): string {
+  const server = readString(node.server);
+  const port = Number(node.port);
+  if (!server || !Number.isFinite(port) || port <= 0) {
+    throw new Error("HTTP 代理节点缺少 server / port");
+  }
+
+  const username = readString(node.username);
+  const password = readString(node.password);
+  const auth = username
+    ? `${encodeURIComponent(username)}${password ? `:${encodeURIComponent(password)}` : ""}@`
+    : "";
+
+  const headers = readRecord(node.headers);
+  const query = buildQuery([
+    ["sni", readString(node.sni)],
+    ["allowInsecure", node["skip-cert-verify"] === true ? "1" : ""],
+    ["headers", Object.keys(headers).length > 0 ? JSON.stringify(headers) : ""],
+  ]);
+
+  return `${scheme}://${auth}${formatHost(server)}:${port}${query}#${encodeURIComponent(name)}`;
 }
 
 /** IPv6 字面量在 authority 里必须带方括号 */
@@ -466,7 +551,7 @@ function buildTuicLink(node: Record<string, unknown>, name: string): string {
 /**
  * 把一个节点序列化成分享链接。
  *
- * 返回 `null` 表示该节点无法用分享链接表达（wireguard / snell / mieru / direct …），
+ * 返回 `null` 表示该节点无法用分享链接表达（wireguard / snell / mieru / direct、socks4 …），
  * 调用方应跳过而不是编造一条。
  */
 export function buildNodeShareLink(node: ParsedNode | Record<string, unknown>): string | null {
@@ -489,6 +574,16 @@ export function buildNodeShareLink(node: ParsedNode | Record<string, unknown>): 
         return buildHysteria2Link(record, name);
       case "tuic":
         return buildTuicLink(record, name);
+      case "socks5":
+        // socks5 + TLS 表达不了：分享链接没有 tls 开关，写成明文 socks5 会「导入成功但连不上」
+        if (record.tls === true) return null;
+        return buildSocksLink(record, name);
+      case "http":
+      case "https": {
+        // mihomo 里 `type: http` + `tls: true` 与 https 等价
+        const tls = type === "https" || record.tls === true;
+        return buildHttpProxyLink(record, name, tls ? "https" : "http");
+      }
       default:
         return null;
     }

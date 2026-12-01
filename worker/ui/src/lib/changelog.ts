@@ -37,6 +37,27 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.9.6",
+    date: "2026-12-01",
+    title: "分享链接订阅补回被静默丢掉的 SOCKS5 与 HTTP 代理节点",
+    sections: [
+      {
+        label: "修复",
+        items: [
+          "`?format=b64` 与 `?format=v2rayn` 输出里不再丢 SOCKS5 节点：此前分享链接导出没有 SOCKS 分支，这类节点被当成「无法表达」静默跳过（YAML 订阅不受影响，mihomo 本身支持 SOCKS）。链接形态与 v2rayN 一致：scheme 后用「用户名:密码@地址:端口」的 Base64，再接 `#名称`。",
+          "`socks4` 与 `socks5+TLS` 节点仍然不会出现在分享链接订阅里：v2rayN 的 SOCKS 类型没有这两种语义，写出去会「导入成功但连不上」。",
+          "`http` / `https` 代理节点同样回到了分享链接订阅里：输出标准 URL 形态（`http(s)://用户名:密码@地址:端口`），`sni`、跳过证书校验与 `headers` 通过查询串带走。注意 v2rayN 自己不解析 `http://` 分享链接（它的 HTTP 类型只吃内部格式），这类节点在 v2rayN 里仍需用 YAML 订阅。",
+        ],
+      },
+      {
+        label: "变更",
+        items: [
+          "管理端「分享」弹窗新增说明：客户端里的节点顺序由客户端决定（v2rayN 先导入标准分享链接、再导入内部格式节点，更新订阅也不会重排已有条目），可能与「节点排序」画布不一致；YAML 订阅仍严格按画布顺序输出。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.9.5",
     date: "2026-12-01",
     title: "订阅支持 v2rayN 内部格式，端口跳跃间隔与上下行带宽不再丢",
