@@ -61,6 +61,16 @@ describe("Hysteria protocol parsers", () => {
     });
   });
 
+  it("prefers the certificate pin over the uTLS fingerprint", () => {
+    const pin = "cd".repeat(32);
+    expect(
+      parseHysteria2(`hy2://secret@192.0.2.56:443?fp=chrome&pinSHA256=${pin}`)
+    ).toMatchObject({ fingerprint: pin });
+    expect(parseHysteria2("hy2://secret@192.0.2.57:443?fp=chrome")).toMatchObject({
+      fingerprint: "chrome",
+    });
+  });
+
   it("parses Hysteria2 port ranges, query aliases, and salamander obfs", () => {
     const ranged = parseHysteria2(
       "hysteria2://secret@hy2.example.com:1000-1002?obfs=salamander&obfs_password=mask&upmbps=20&downmbps=30&hop-interval=10#Ports"

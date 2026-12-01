@@ -37,6 +37,26 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.9.2",
+    date: "2026-12-01",
+    title: "Base64 订阅补齐 Hysteria2 的端口跳跃与证书指纹",
+    sections: [
+      {
+        label: "修复",
+        items: [
+          "`?format=b64` 输出的 Hysteria2 分享链接改用客户端真正会读的参数名：端口跳跃写 `mport`（v2rayN / v2rayNG 读的是它，之前写的 `ports` 导入后端口跳跃是空的）。",
+          "Hysteria2 分享链接补上证书指纹 `pinSHA256`；链接里同时带 `fp`（uTLS 客户端指纹）与证书指纹时，不再让 `fp` 顶掉证书指纹。",
+        ],
+      },
+      {
+        label: "变更",
+        items: [
+          "上下行带宽与 `hop-interval` 仍会写进 Hysteria2 分享链接，但 v2rayN 一类客户端只认自己的内部分享格式，导入后这两项不会显示；需要带宽控制请用 Clash / mihomo 的 YAML 输出。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.9.1",
     date: "2026-12-01",
     title: "订阅解析支持 v2rayN 内部分享链接（v2rayn://）",
