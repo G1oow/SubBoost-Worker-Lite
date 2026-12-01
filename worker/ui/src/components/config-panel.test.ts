@@ -110,7 +110,8 @@ describe("生成配置草稿", () => {
     fireEvent.click(within(bar!).getByRole("button", { name: "放弃" }));
     await confirmInDialog("放弃修改");
     await waitFor(() => expect(saveBar(container)).toBeNull());
-    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+    // 放弃后 draft 回到基线、saveBar 先消失，脏标记回调是副产物，慢机（CI）上可能晚一拍
+    await waitFor(() => expect(onDirtyChange).toHaveBeenLastCalledWith(false));
     expect(steamSwitch().getAttribute("aria-checked")).toBe("true");
   });
 
