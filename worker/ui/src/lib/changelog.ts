@@ -37,6 +37,25 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.9.1",
+    date: "2026-12-01",
+    title: "订阅解析支持 v2rayN 内部分享链接（v2rayn://）",
+    sections: [
+      {
+        label: "修复",
+        items: [
+          "v2rayN 导出的 Hysteria2 节点（`v2rayn://hysteria2/…`）不再被当成「不支持的协议」丢弃：现在能解析出服务器、端口、密码、SNI、跳过证书校验、ALPN、证书指纹、salamander 混淆、端口跳跃与上下行带宽。",
+        ],
+      },
+      {
+        label: "变更",
+        items: [
+          "其他类型的 v2rayN 内部链接（如 `v2rayn://vless/…`）仍不解析，但错误提示会点明具体协议，不再只报一个 `v2rayn`；这类链接的原始载荷在错误信息里会被遮蔽。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.9.0",
     date: "2026-12-01",
     title: "规则页按内核兼容性重写：通用规则 / Clash 专用双模式",

@@ -11,6 +11,7 @@ import { parseVMess } from "./protocols/vmess";
 import { parseWireGuard } from "./protocols/wireguard";
 import { parseSnell } from "./protocols/snell";
 import { parseNetch } from "./protocols/netch";
+import { parseV2rayNShareLink } from "./protocols/v2rayn";
 import type { ParsedNode } from "@subboost/core/types/node";
 
 interface LinkParserDefinition {
@@ -52,6 +53,11 @@ const LINK_PARSERS: LinkParserDefinition[] = [
     name: "netch",
     test: (link) => link.startsWith("netch://"),
     parse: (link) => parseNetch(link),
+  },
+  {
+    name: "v2rayn",
+    test: (link) => link.startsWith("v2rayn://"),
+    parse: (link) => parseV2rayNShareLink(link),
   },
   {
     name: "vmess",
