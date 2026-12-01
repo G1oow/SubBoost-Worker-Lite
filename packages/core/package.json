@@ -34,7 +34,7 @@
     "./types/*": "./src/types/*.ts"
   },
   "dependencies": {
-    "js-yaml": "^4.3.2",
+    "js-yaml": "^5.5.0",
     "peggy": "^5.1.0",
     "safe-regex2": "^5.1.1"
   }
