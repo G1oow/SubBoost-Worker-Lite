@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isBlockedHostname, validatePublicHttpUrl } from "./ssrf";
+import { isBlockedHostname, resolveUrlPort, validatePublicHttpUrl } from "./ssrf";
 
 describe("validatePublicHttpUrl", () => {
   const blockedSamples = [
@@ -65,5 +65,39 @@ describe("isBlockedHostname", () => {
     expect(isBlockedHostname("localhost.")).toBe(true);
     expect(isBlockedHostname("[::1]")).toBe(true);
     expect(isBlockedHostname("EXAMPLE.com")).toBe(false);
+  });
+});
+
+describe("validatePublicHttpUrl 端口白名单", () => {
+  const blockedPorts = [22, 25, 4443, 6379, 9200];
+
+  it.each(blockedPorts)("拒绝非常规端口 %i，并给出可读原因", (port) => {
+    const result = validatePublicHttpUrl(`http://example.com:${port}/sub`);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.reason).toContain("端口");
+      expect(result.reason).toContain(String(port));
+    }
+  });
+
+  it("默认端口与常见 web 替代端口仍然放行", () => {
+    const allowed = [
+      "https://example.com/sub",
+      "http://example.com/sub",
+      "https://example.com:443/sub",
+      "http://example.com:80/sub",
+      "https://example.com:8443/sub",
+      "http://example.com:8080/sub",
+      "https://example.com:2053/sub",
+    ];
+    for (const url of allowed) {
+      expect(validatePublicHttpUrl(url).ok).toBe(true);
+    }
+  });
+
+  it("resolveUrlPort 把省略的默认端口还原成 80/443", () => {
+    expect(resolveUrlPort(new URL("https://example.com/sub"))).toBe(443);
+    expect(resolveUrlPort(new URL("http://example.com/sub"))).toBe(80);
+    expect(resolveUrlPort(new URL("http://example.com:8080/sub"))).toBe(8080);
   });
 });

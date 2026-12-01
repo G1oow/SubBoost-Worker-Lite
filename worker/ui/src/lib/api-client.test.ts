@@ -86,4 +86,98 @@ describe("createApiClient", () => {
     });
     await expect(client.send("DELETE", "/api/subscriptions/1")).resolves.toBeUndefined();
   });
+  it("throws a readable Chinese error when the request times out", async () => {
+    const fetchImpl = vi.fn(
+      (_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            const error = new Error("aborted");
+            error.name = "AbortError";
+            reject(error);
+          });
+        })
+    );
+    const client = createApiClient({
+      getToken: () => "t",
+      onUnauthorized: () => {},
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      timeoutMs: 10,
+    });
+
+    await expect(client.get("/api/state")).rejects.toThrow("请求超时");
+  });
+
+  it("rejects with AbortError when the per-request signal aborts", async () => {
+    const controller = new AbortController();
+    const fetchImpl = vi.fn(
+      (_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            const error = new Error("aborted");
+            error.name = "AbortError";
+            reject(error);
+          });
+        })
+    );
+    const client = createApiClient({
+      getToken: () => "t",
+      onUnauthorized: () => {},
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      timeoutMs: 5_000,
+    });
+
+    const pending = client.get("/api/state", { signal: controller.signal });
+    controller.abort();
+
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("aborts every request when the client-level signal fires", async () => {
+    const controller = new AbortController();
+    const fetchImpl = vi.fn(
+      (_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            const error = new Error("aborted");
+            error.name = "AbortError";
+            reject(error);
+          });
+        })
+    );
+    const client = createApiClient({
+      getToken: () => "t",
+      onUnauthorized: () => {},
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      timeoutMs: 5_000,
+      signal: controller.signal,
+    });
+
+    const pending = client.get("/api/state");
+    controller.abort();
+
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("wraps malformed success JSON in a readable error", async () => {
+    const fetchImpl = vi.fn(async () => new Response("not-json", { status: 200 }));
+    const client = createApiClient({
+      getToken: () => "t",
+      onUnauthorized: () => {},
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+
+    await expect(client.get("/api/state")).rejects.toThrow("服务器返回了无法解析的数据");
+  });
+  it("times out even when the fetch implementation ignores the abort signal", async () => {
+    // 有些自定义 fetch（演示后端、测试桩）不响应 signal：Promise.race 仍要按时给出可读错误
+    const fetchImpl = vi.fn(() => new Promise<Response>(() => {}));
+    const client = createApiClient({
+      getToken: () => "t",
+      onUnauthorized: () => {},
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      timeoutMs: 10,
+    });
+
+    await expect(client.get("/api/state")).rejects.toThrow("请求超时");
+  });
 });

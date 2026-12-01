@@ -150,7 +150,7 @@ export function ConfigNodesSection({
   React.useEffect(() => {
     if (!selectedId) return;
     if (requested.current.has(selectedId)) return;
-    void loadOne(selectedId);
+    void loadOne(selectedId).catch(() => {});
   }, [selectedId, loadOne]);
 
   const state = selectedId ? loads[selectedId] : undefined;
@@ -170,6 +170,12 @@ export function ConfigNodesSection({
     () => canvasOrder.map((key) => nodeByKey.get(key)).filter((node): node is CanvasNodeSummary => Boolean(node)),
     [canvasOrder, nodeByKey]
   );
+  // 渲染前建一次 key → 序号索引：1000 个节点时不能再让每张卡片做 O(n) 的 indexOf
+  const orderIndexByKey = React.useMemo(() => {
+    const indexByKey = new Map<string, number>();
+    canvasOrder.forEach((key, index) => indexByKey.set(key, index));
+    return indexByKey;
+  }, [canvasOrder]);
   const visibleNodes = React.useMemo(() => filterCanvasNodes(displayNodes, query), [displayNodes, query]);
   const visibleKeys = React.useMemo(() => visibleNodes.map((node) => node.key), [visibleNodes]);
 
@@ -210,7 +216,7 @@ export function ConfigNodesSection({
     if (!selectedId) return;
     requested.current.clear();
     setLoads({});
-    void loadOne(selectedId, { order: "source" });
+    void loadOne(selectedId, { order: "source" }).catch(() => {});
   };
 
   const changeColumns = (id: string) => {
@@ -326,7 +332,7 @@ export function ConfigNodesSection({
                 type="button"
                 variant="ghost"
                 size="sm"
-                onClick={() => void handleReset()}
+                onClick={() => void handleReset().catch(() => {})}
                 disabled={displayNodes.length === 0 || lockedKeys.size > 0}
                 title={lockedKeys.size > 0 ? "已锁定节点的位置，先点开锁再重置" : undefined}
               >
@@ -391,7 +397,7 @@ export function ConfigNodesSection({
                 onClick={() => {
                   if (!selectedId) return;
                   requested.current.delete(selectedId);
-                  void loadOne(selectedId);
+                  void loadOne(selectedId).catch(() => {});
                 }}
               >
                 重试
@@ -453,7 +459,7 @@ export function ConfigNodesSection({
               style={{ gridTemplateColumns: `repeat(${effectiveColumns}, minmax(0, 1fr))` }}
             >
               {visibleNodes.map((node) => {
-                const index = canvasOrder.indexOf(node.key);
+                const index = orderIndexByKey.get(node.key) ?? -1;
                 const highlighted = highlightSourceId !== null && highlightSourceId === node.sourceId;
                 const locked = lockedKeys.has(node.key);
                 // 锁定的卡片不参与交换，别用落点描边暗示它能换

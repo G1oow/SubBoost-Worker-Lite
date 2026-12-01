@@ -129,9 +129,13 @@ export function SubscriptionsPanel({
   const [reordering, setReordering] = React.useState(false);
   const [orderedIds, setOrderedIds] = React.useState<string[] | null>(null);
   const subscriptionIds = state.subscriptions.map((sub) => sub.id);
+  const subscriptionById = React.useMemo(
+    () => new Map(state.subscriptions.map((sub) => [sub.id, sub])),
+    [state.subscriptions]
+  );
   const visibleIds = orderedIds && orderedIds.length === subscriptionIds.length &&
     orderedIds.every((id) => subscriptionIds.includes(id)) ? orderedIds : subscriptionIds;
-  const visibleSubscriptions = visibleIds.map((id) => state.subscriptions.find((sub) => sub.id === id)!);
+  const visibleSubscriptions = visibleIds.map((id) => subscriptionById.get(id)!);
   const reorder = async (ids: string[]) => {
     if (!onReorder || reordering) return;
     setOrderedIds(ids);
@@ -424,7 +428,7 @@ export function SubscriptionsPanel({
            * 表格的列宽由算法强制对齐，链接这种长度不定的内容会把「操作」列
            * 推得很远；卡片里链接单独占一行，能完整读到前缀，操作也贴在固定位置。
            */
-          <SortableList ids={visibleIds} onReorder={(ids) => void reorder(ids)} labelOf={(id) => state.subscriptions.find((sub) => sub.id === id)?.name ?? id} disabled={reordering || !onReorder} className="space-y-2.5">
+          <SortableList ids={visibleIds} onReorder={(ids) => void reorder(ids).catch(() => {})} labelOf={(id) => subscriptionById.get(id)?.name ?? id} disabled={reordering || !onReorder} className="space-y-2.5">
             {visibleSubscriptions.map((subscription) => (
               <SortableItem key={subscription.id} id={subscription.id} label={subscription.name} disabled={reordering || !onReorder}>
                 {/* 窄屏把五个操作收到第二行并贴右：一行放不下名称 + 链接 + 五个图标 */}
@@ -587,7 +591,7 @@ export function SubscriptionsPanel({
       />
 
       <Dialog open={open} onOpenChange={setOpen}>
-          <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-xl">
+          <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-xl" aria-describedby={undefined}>
           <DialogHeader>
             <DialogTitle>{editingId ? "修改订阅" : "创建订阅"}</DialogTitle>
           </DialogHeader>

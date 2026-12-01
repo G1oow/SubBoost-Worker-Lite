@@ -122,6 +122,31 @@ describe("refreshSource remote", () => {
     );
   });
 
+  it("forwards the caller's time budget to fetchText", async () => {
+    const fetchTextImpl = vi.fn(
+      async (_url: string, options: { timeoutMs?: number; maxRetries?: number }) => {
+        expect(options.timeoutMs).toBe(5000);
+        expect(options.maxRetries).toBe(0);
+        return { status: 200, headers: {}, text: CLASH_YAML, finalUrl: "https://example.com/x" };
+      }
+    );
+    await refreshSource(source({ url: "https://example.com/x" }), deps(fetchTextImpl), {
+      timeoutMs: 5000,
+      maxRetries: 0,
+    });
+    expect(fetchTextImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves timeout and retries at the safe-fetch defaults when no budget is given", async () => {
+    const fetchTextImpl = vi.fn(async (_url: string, options: Record<string, unknown>) => {
+      // 不传时不写这两个键，由 safe-fetch 自己兜默认值
+      expect(options).not.toHaveProperty("timeoutMs");
+      expect(options).not.toHaveProperty("maxRetries");
+      return { status: 200, headers: {}, text: CLASH_YAML, finalUrl: "https://example.com/x" };
+    });
+    await refreshSource(source({ url: "https://example.com/x" }), deps(fetchTextImpl));
+  });
+
   it("sanitizes upstream errors so query and userinfo never leak", async () => {
     const fetchTextImpl = vi.fn(async () => {
       throw new ResponseTooLargeError("响应超过大小上限 https://example.com/sub?token=secret");

@@ -1,5 +1,12 @@
 import { buildDefaultUserConfig } from "@subboost/core/config/defaults";
-import { decryptString, encryptString, generateShortCode, generateToken, sha256Hex } from "./crypto";
+import {
+  decryptString,
+  encryptString,
+  generateShortCode,
+  generateToken,
+  parseSecretList,
+  sha256Hex,
+} from "./crypto";
 import { ApiError } from "./errors";
 import {
   KEY_CONFIG,
@@ -51,10 +58,51 @@ function randomId(): string {
   return generateToken().slice(0, 22);
 }
 
-function requireEncryptionKey(env: Env): string {
-  const secret = env.ENCRYPTION_KEY?.trim();
-  if (!secret) throw new ApiError(503, "CONFIGURATION_ERROR", "ENCRYPTION_KEY 未配置");
-  return secret;
+/**
+ * ENCRYPTION_KEY 支持多值（逗号/空白分隔），第一把用于加密、全部用于解密。
+ *
+ * 轮换做法：把新密钥写在最前、旧密钥留在后面，新写入自动用新密钥，
+ * 存量密文靠密文里的 key id 选回旧密钥，无需重新录入源或重建订阅。
+ */
+function requireEncryptionKeys(env: Env): string[] {
+  const keys = parseSecretList(env.ENCRYPTION_KEY);
+  if (keys.length === 0) throw new ApiError(503, "CONFIGURATION_ERROR", "ENCRYPTION_KEY 未配置");
+  return keys;
+}
+
+/**
+ * 解密失败的 KV key 只记一次日志。
+ *
+ * 失败的成因只有两类：升级前写入的明文记录，或 ENCRYPTION_KEY 变更。
+ * 两种情况都按「未命中」处理（宁可重新抓一次 / 重新生成一次，也不让订阅输出 500），
+ * 但热路径上每个请求都刷一行日志没有意义，所以同一条记录只记一次。
+ */
+const DECRYPT_FAILURE_LOGGED = new Set<string>();
+
+function noteDecryptFailure(kvKey: string, reason: string): void {
+  if (DECRYPT_FAILURE_LOGGED.has(kvKey)) return;
+  DECRYPT_FAILURE_LOGGED.add(kvKey);
+  // 带上原因：密钥标识未知（缺旧密钥）与格式不对（升级前的明文记录）处置方式完全不同
+  console.warn(`[subboost] KV 记录解密失败，按未命中处理：${kvKey}（${reason}）`);
+}
+
+/** KV 里的结构化记录整体加密：写入前 JSON + encryptString，读出后 decryptString + JSON.parse */
+async function encryptJson(value: unknown, keys: string[]): Promise<string> {
+  return encryptString(JSON.stringify(value), keys[0]);
+}
+
+async function decryptJson<T>(
+  kvKey: string,
+  raw: string | null | undefined,
+  keys: string[]
+): Promise<T | null> {
+  if (!raw) return null;
+  try {
+    return JSON.parse(await decryptString(raw, keys)) as T;
+  } catch (err) {
+    noteDecryptFailure(kvKey, err instanceof Error ? err.message : String(err));
+    return null;
+  }
 }
 
 async function readJsonArray<T>(kv: KVNamespace, key: string): Promise<T[]> {
@@ -94,7 +142,7 @@ export function createStore(env: Env) {
    */
   async function listSourceSummaries(): Promise<SourceSummary[]> {
     // 与 listSources 一致：未配置密钥时 fail closed
-    requireEncryptionKey(env);
+    requireEncryptionKeys(env);
     const stored = await listStoredSources();
     return stored.map((item) => ({
       id: item.id,
@@ -111,10 +159,10 @@ export function createStore(env: Env) {
   }
 
   async function toSourceDto(stored: StoredSource): Promise<SourceDto> {
-    const secret = requireEncryptionKey(env);
+    const keys = requireEncryptionKeys(env);
     let payload: string;
     try {
-      payload = await decryptString(stored.payloadEnc, secret);
+      payload = await decryptString(stored.payloadEnc, keys);
     } catch {
       throw new ApiError(
         500,
@@ -142,13 +190,13 @@ export function createStore(env: Env) {
 
   async function listSources(): Promise<SourceDto[]> {
     // 即使当前没有源也校验密钥，保证未配置密钥时 fail closed
-    requireEncryptionKey(env);
+    requireEncryptionKeys(env);
     const stored = await listStoredSources();
     return Promise.all(stored.map((item) => toSourceDto(item)));
   }
 
   async function saveSources(inputs: SourceInput[]): Promise<SourceDto[]> {
-    const secret = requireEncryptionKey(env);
+    const keys = requireEncryptionKeys(env);
     const existing = await listStoredSources();
     const existingById = new Map(existing.map((item) => [item.id, item]));
     const now = new Date().toISOString();
@@ -168,7 +216,7 @@ export function createStore(env: Env) {
         id,
         name: input.name,
         kind: input.kind,
-        payloadEnc: await encryptString(payload, secret),
+        payloadEnc: await encryptString(payload, keys[0]),
         enabled: input.enabled ?? true,
         ...(input.userAgent ? { userAgent: input.userAgent } : {}),
         ...(nodeRenames ? { nodeRenames } : {}),
@@ -217,7 +265,7 @@ export function createStore(env: Env) {
 
   /** 仅调整存储顺序，不改密文、更新时间、节点快照或订阅缓存。 */
   async function reorderSources(ids: string[]): Promise<SourceDto[]> {
-    requireEncryptionKey(env);
+    requireEncryptionKeys(env);
     const stored = reorderByIds(await listStoredSources(), ids);
     await kv.put(KEY_SOURCES, JSON.stringify(stored));
     return Promise.all(stored.map(toSourceDto));
@@ -231,10 +279,10 @@ export function createStore(env: Env) {
     stored: StoredSubscription,
     origin: string
   ): Promise<SubscriptionDto> {
-    const secret = requireEncryptionKey(env);
+    const keys = requireEncryptionKeys(env);
     let token: string;
     try {
-      token = await decryptString(stored.tokenEnc, secret);
+      token = await decryptString(stored.tokenEnc, keys);
     } catch {
       throw new ApiError(
         500,
@@ -257,14 +305,14 @@ export function createStore(env: Env) {
   }
 
   async function listSubscriptions(origin: string): Promise<SubscriptionDto[]> {
-    requireEncryptionKey(env);
+    requireEncryptionKeys(env);
     const stored = await listStoredSubscriptions();
     return Promise.all(stored.map((item) => toSubscriptionDto(item, origin)));
   }
 
   /** 仅调整订阅数组顺序，不改 token、更新时间与缓存。 */
   async function reorderSubscriptions(ids: string[], origin: string): Promise<SubscriptionDto[]> {
-    requireEncryptionKey(env);
+    requireEncryptionKeys(env);
     const stored = reorderByIds(await listStoredSubscriptions(), ids);
     await writeSubscriptions(stored);
     return Promise.all(stored.map((item) => toSubscriptionDto(item, origin)));
@@ -280,7 +328,7 @@ export function createStore(env: Env) {
     sourceMode?: SubscriptionSourceMode;
     chainIds?: string[];
   }): Promise<{ dto: SubscriptionDto; token: string }> {
-    const secret = requireEncryptionKey(env);
+    const keys = requireEncryptionKeys(env);
     const subs = await listStoredSubscriptions();
     const token = generateToken();
     const tokenHash = await sha256Hex(token);
@@ -289,7 +337,7 @@ export function createStore(env: Env) {
       id: randomId(),
       name: input.name,
       tokenHash,
-      tokenEnc: await encryptString(token, secret),
+      tokenEnc: await encryptString(token, keys[0]),
       sourceIds: resolveSourceMode(input) === "all" ? [] : input.sourceIds,
       sourceMode: resolveSourceMode(input),
       chainIds: input.chainIds ?? [],
@@ -321,7 +369,7 @@ export function createStore(env: Env) {
     id: string,
     origin: string
   ): Promise<SubscriptionDto | null> {
-    const secret = requireEncryptionKey(env);
+    const keys = requireEncryptionKeys(env);
     const subs = await listStoredSubscriptions();
     const index = subs.findIndex((item) => item.id === id);
     if (index < 0) return null;
@@ -333,7 +381,7 @@ export function createStore(env: Env) {
     const rotated: StoredSubscription = {
       ...previous,
       tokenHash,
-      tokenEnc: await encryptString(token, secret),
+      tokenEnc: await encryptString(token, keys[0]),
       updatedAt: new Date().toISOString(),
     };
     delete rotated.shortCode;
@@ -393,10 +441,10 @@ export function createStore(env: Env) {
 
   /**
    * 为订阅生成短链。同一订阅最多保留一条，重复调用幂等返回现有短码。
-   * 短码是 8 字符 base64url（48 bit 熵），索引 `short:{code}` -> subscriptionId。
+   * 短码是 16 字符 base64url（96 bit 熵），索引 `short:{code}` -> subscriptionId。
    */
   async function createShortLink(id: string, origin: string): Promise<SubscriptionDto | null> {
-    requireEncryptionKey(env);
+    requireEncryptionKeys(env);
     const subs = await listStoredSubscriptions();
     const index = subs.findIndex((item) => item.id === id);
     if (index < 0) return null;
@@ -475,8 +523,14 @@ export function createStore(env: Env) {
     await kv.delete(KEY_CONFIG);
   }
 
+  /**
+   * 快照与缓存和源 payload 用同一套加密：KV 里不得留明文 server / port / 密码。
+   * 读不出来（升级前的明文记录、ENCRYPTION_KEY 变更）按未命中处理，由调用方重新抓取/生成。
+   */
   async function getSnapshot(sourceId: string): Promise<SnapshotRecord | null> {
-    return readJson<SnapshotRecord>(kv, snapshotKey(sourceId));
+    const keys = requireEncryptionKeys(env);
+    const raw = await kv.get(snapshotKey(sourceId), "text");
+    return decryptJson<SnapshotRecord>(snapshotKey(sourceId), raw, keys);
   }
 
   // Workers 批量读上限是 100 个 key，超过就分片并发读（每片仍只算 1 次操作）
@@ -485,9 +539,13 @@ export function createStore(env: Env) {
   /**
    * 批量读取多个源的快照，返回与 sourceIds 等长的数组（缺失为 null）。
    * 走 KV 批量读：N 个源只消耗 ⌈N/100⌉ 次外部操作，而不是 N 次串行往返。
+   *
+   * 记录是密文，所以批量读取 `text`、解密在本地做（每片仍只算 1 次操作）。
+   * 不要为了「拿到对象」退回逐 key 的 `kv.get(key, "json")`——那会变成 N 次往返。
    */
   async function getSnapshots(sourceIds: string[]): Promise<Array<SnapshotRecord | null>> {
     if (sourceIds.length === 0) return [];
+    const keys = requireEncryptionKeys(env);
 
     const chunks: string[][] = [];
     for (let index = 0; index < sourceIds.length; index += KV_BULK_READ_LIMIT) {
@@ -495,24 +553,22 @@ export function createStore(env: Env) {
     }
 
     const maps = await Promise.all(
-      chunks.map(
-        (chunk) => kv.get(chunk.map((id) => snapshotKey(id)), "json") as Promise<Map<string, unknown>>
-      )
+      chunks.map((chunk) => kv.get(chunk.map((key) => snapshotKey(key)), "text"))
     );
 
-    const values = new Map<string, unknown>();
+    const values = new Map<string, string | null>();
     for (const map of maps) {
       for (const [key, value] of map) values.set(key, value);
     }
 
-    return sourceIds.map((id) => {
-      const value = values.get(snapshotKey(id));
-      return value === null || value === undefined ? null : (value as SnapshotRecord);
-    });
+    return Promise.all(
+      sourceIds.map((id) => decryptJson<SnapshotRecord>(snapshotKey(id), values.get(snapshotKey(id)), keys))
+    );
   }
 
   async function putSnapshot(record: SnapshotRecord): Promise<void> {
-    await kv.put(snapshotKey(record.sourceId), JSON.stringify(record), {
+    const keys = requireEncryptionKeys(env);
+    await kv.put(snapshotKey(record.sourceId), await encryptJson(record, keys), {
       expirationTtl: TTL_SNAPSHOT,
     });
   }
@@ -522,11 +578,14 @@ export function createStore(env: Env) {
   }
 
   async function getCache(subId: string): Promise<CacheRecord | null> {
-    return readJson<CacheRecord>(kv, cacheKey(subId));
+    const keys = requireEncryptionKeys(env);
+    const raw = await kv.get(cacheKey(subId), "text");
+    return decryptJson<CacheRecord>(cacheKey(subId), raw, keys);
   }
 
   async function putCache(record: CacheRecord): Promise<void> {
-    await kv.put(cacheKey(record.subscriptionId), JSON.stringify(record), {
+    const keys = requireEncryptionKeys(env);
+    await kv.put(cacheKey(record.subscriptionId), await encryptJson(record, keys), {
       expirationTtl: TTL_CACHE,
     });
   }

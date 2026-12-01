@@ -269,9 +269,11 @@ export function AppShell({
     };
     const result = onNavigate?.(id);
     if (result instanceof Promise) {
-      void result.then((navigated) => {
-        if (navigated) scrollToTop();
-      });
+      void result
+        .then((navigated) => {
+          if (navigated) scrollToTop();
+        })
+        .catch(() => {});
       return;
     }
     if (result !== false) scrollToTop();
@@ -298,6 +300,18 @@ export function AppShell({
 
   return (
     <div className="min-h-dvh bg-page text-fg">
+      {/* 键盘用户跳过页头与导航，直接落到主内容；未聚焦时不占布局。
+          hash 路由下不能真改 #，否则 #main-content 会被解析成默认页 */}
+      <a
+        href="#main-content"
+        onClick={(event) => {
+          event.preventDefault();
+          document.getElementById("main-content")?.focus();
+        }}
+        className="sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-3 focus:z-50 focus:rounded-lg focus:border focus:border-ink/10 focus:bg-surface focus:px-3 focus:py-2 focus:text-sm focus:text-fg focus:shadow-(--popover-shadow)"
+      >
+        跳到主内容
+      </a>
       {topologyEnabled ? <TopologyBackground /> : null}
       {/*
         页头本身仍然是"页面最上面的一块普通内容"：不 sticky、不加底板、不加分隔线，
@@ -400,7 +414,7 @@ export function AppShell({
       ) : null}
 
       {/* 底部 tab 栏是 fixed 的，主区域必须留出等高的下内边距，否则最后一张卡被挡住 */}
-      <main className="relative z-10 mx-auto max-w-6xl px-3 pb-28 pt-4 sm:px-6 sm:pb-6 sm:pt-6">
+      <main id="main-content" tabIndex={-1} className="relative z-10 mx-auto max-w-6xl px-3 pb-28 pt-4 focus:outline-none sm:px-6 sm:pb-6 sm:pt-6">
         {/* key 换页时重新挂载，触发一次 pageIn 入场；动画只动 opacity */}
         <div key={activeNav ?? "page"} className={cn("page-content animate-page-in space-y-4 sm:space-y-6")}>
           {children}
@@ -413,8 +427,8 @@ export function AppShell({
 
       {/*
         移动端底部 tab 栏：五个页面在拇指可达区，且不会像横向胶囊那样被压扁。
-        用 nav + aria-current 表达“当前页”，与桌面 tablist 的语义互补而不是重复：
-        两者靠 hidden/sm:hidden 互斥，任一断点下只有一套进入无障碍树。
+        桌面与移动导航统一用 tab 语义（tablist + tab + aria-selected），当前页同时带 aria-current：
+        role 只保留一套，两者靠 hidden/sm:hidden 互斥，任一断点下只有一套进入无障碍树。
         底栏常驻压着内容，所以保留实心表面（--header-bg）。
       */}
       {navOptions.length > 0 ? (
@@ -422,13 +436,15 @@ export function AppShell({
           aria-label="主导航"
           className="fixed inset-x-0 bottom-0 z-40 border-t border-card-border bg-header pb-[env(safe-area-inset-bottom)] sm:hidden"
         >
-          <ul className="flex items-stretch">
+          <ul role="tablist" aria-orientation="horizontal" className="flex items-stretch">
             {navOptions.map((option) => {
               const active = option.id === activeId;
               return (
-                <li key={option.id} className="min-w-0 flex-1">
+                <li key={option.id} role="presentation" className="min-w-0 flex-1">
                   <button
                     type="button"
+                    role="tab"
+                    aria-selected={active}
                     onClick={() => selectNav(option.id)}
                     aria-current={active ? "page" : undefined}
                     className={cn(

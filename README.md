@@ -16,7 +16,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Cloudflare%20Workers%20%2B%20KV-4B5563?style=flat-square" alt="平台：Cloudflare Workers + KV">
-  <img src="https://img.shields.io/badge/version-1.9.6-F59E0B?style=flat-square" alt="Version 1.9.6">
+  <img src="https://img.shields.io/badge/version-1.10.0-F59E0B?style=flat-square" alt="Version 1.10.0">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-22C55E?style=flat-square" alt="License: AGPL-3.0-only"></a>
   <img src="https://img.shields.io/badge/Node-%3E%3D22.23.4-3776AB?style=flat-square" alt="Node 版本要求">
 </p>
@@ -40,13 +40,14 @@
 - **多源合并与去重**：统一聚合多个远程订阅与手动节点，由 `@subboost/core` 自动解析常见协议（SS / SSR / VMess / VLESS / Trojan / Hysteria / Hysteria2 / TUIC / WireGuard / Snell / AnyTLS 等）并跨源去重。
 - **订阅源绑定模式**：每条订阅可绑定全部启用源或指定子集；删除上游源后绑定范围自动收敛，不会意外放宽为全量节点。
 - **节点命名模板与地区识别**：支持源级命名模板变量 `{name}`、`{protocol}`、`{ip}`、`{server}`、`{port}`、`{sourceName}`、`{flag}`、`{region}`；其中 `{flag}` 与中文 `{region}` 由 Worker 内置离线 IPv4 地区库查询补齐，并支持单节点覆写改名。
-- **可视化生成配置**：内置 SPA 提供 **概览 / 上游源 / 订阅链接 / 刷新状态 / 生成配置** 五个视图。生成配置支持分流规则与自定义域名、拖拽式节点排序画布（支持交换落点与位置锁定）、链式代理编排，以及实时联动校验的高级 JSON 编辑。
+- **可视化生成配置**：内置 SPA 提供 **概览 / 上游源 / 订阅链接 / 刷新状态 / 生成配置** 五个视图。生成配置支持分流规则与自定义域名、拖拽式节点排序画布（支持交换落点与位置锁定）、链式代理编排，以及实时联动校验的高级 JSON 编辑；保存前会校验字段类型，把明显写错的配置直接挡在写入之前。
+- **刷新状态可见性**：刷新状态页除「最近刷新」外还给出「上次成功」时间，最近一次刷新失败或超过 24 小时没有成功刷新时会显示告警并带上失败原因，定时任务连续失败不再看起来像正常运行。
 
 ### 安全与零运维运行
 
-- **KV 静态加密**：订阅 token 与上游凭据等敏感字段以 AES-256-GCM 加密存储，密钥由 `ENCRYPTION_KEY` 经 HKDF-SHA256 派生。
-- **出站抓取防护**：抓取上游前校验协议与地址，拦截私网与保留网段，重定向逐跳复核（默认上限 3 跳、超时 15 秒、单次最大 10 MB）。
-- **边缘防护与限流**：管理 API 使用 `ADMIN_TOKEN` Bearer 鉴权并支持按 IP 固定窗口限流（默认 60 秒 60 次）；全站输出 HSTS、CSP 与 `X-Content-Type-Options: nosniff` 等安全响应头。
+- **KV 静态加密**：订阅 token、上游凭据，以及解析出的节点快照与生成的配置缓存都以 AES-256-GCM 加密存储，密钥由 `ENCRYPTION_KEY` 经 HKDF-SHA256 派生；密文带 key id，支持新旧密钥并存轮换。
+- **出站抓取防护**：抓取上游前校验协议、端口与地址，拦截私网与保留网段，重定向逐跳复核（默认上限 3 跳、整链共享超时与字节预算、单次最大 10 MB）。
+- **边缘防护与限流**：管理 API 使用 `ADMIN_TOKEN` Bearer 鉴权；限流优先用 Workers 原生 Rate Limiting binding，其次是 isolate 内部计数，只有「鉴权失败」才落 KV 计数（不消耗 KV 写配额）；`/sub/*` 与 `/s/*` 另有按 IP 与按凭据两层限流，未命中结果走 60 秒负缓存。全站输出 HSTS、CSP 与 `X-Content-Type-Options: nosniff` 等安全响应头；管理端页面的 CSP 与 `X-Frame-Options` 由构建产物里的 `_headers` 下发（已在真实部署上验证生效，因此文档路径不会交给 Worker 处理）。
 - **定时预热缓存**：内置 Cron `0 */12 * * *` 每 12 小时自动刷新上游并写入 KV，客户端请求多数直接命中缓存并支持 `ETag` / `304`。
 - **界面与更新感知**：管理端支持深色 / 浅色主题与拓扑流动背景切换，页头自动比对仓库主干版本并在有新版本时提示；刷新按钮右侧的「更新日志」图标点开是更新日志弹窗，按版本列出各次发布里用户可见的改动，并可跳转对应的 GitHub 发布页。
 
@@ -140,7 +141,7 @@ npm run worker:deploy
 | 名称 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
 | `ADMIN_TOKEN` | Secret | 是 | 管理端登录与 `/api/*` 访问凭证，至少 32 位随机字符串 |
-| `ENCRYPTION_KEY` | Secret | 是 | KV 敏感字段 AES-256-GCM 静态加密主密钥，至少 32 位随机字符串 |
+| `ENCRYPTION_KEY` | Secret | 是 | KV 敏感字段（源凭据、订阅 token、节点快照与生成的配置缓存）的静态加密主密钥，至少 32 位随机字符串；支持多值以平滑轮换，第一把用于加密 |
 | `AGE_RECIPIENT` | Variable | 否 | age 收件公钥（全小写 `age1…`），逗号或空白分隔最多 8 把；留空则不启用加密输出 |
 | `AGE_ONLY` | Variable | 否 | 设为 `1` 或 `true` 时仅输出 age 密文，明文入口与一键导入返回 `403` |
 | `APP_NAME` | Variable | 否 | 自定义管理端展示名称，默认 `SubBoost Lite` |
@@ -154,11 +155,12 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'
 
 > [!WARNING]
 > - 缺少 `ADMIN_TOKEN` 或 `ENCRYPTION_KEY` 时，管理接口会按 fail-closed 策略返回 `503`；两者必须是 **Worker Runtime Secret**，不要只填在 Workers Builds 的 Build Variables 里。
-> - 事后更换 `ENCRYPTION_KEY` 会导致 KV 中已有密文无法解密，需要重新录入源与订阅。
+> - 两个密钥都支持**多值**（逗号或空白分隔）：`ADMIN_TOKEN` 任一匹配即通过，可在不停机的情况下轮换；`ENCRYPTION_KEY` **第一把用于加密、全部用于解密**，密文里带 key id，把新密钥写在最前即可平滑轮换（旧密文仍可读，新写入自动用新密钥）。
+> - 只保留一把 `ENCRYPTION_KEY` 就直接替换它，会让 KV 中的存量密文无法解密，需要重新录入源与订阅。
 
 ## 订阅交付方式
 
-同一条订阅支持五种访问形态，完整链接 `/sub/<token>` 与 8 字符短链 `/s/<code>` 行为完全一致：
+同一条订阅支持五种访问形态，完整链接 `/sub/<token>` 与 16 字符短链 `/s/<code>`（兼容早期 8 字符短码）行为完全一致：
 
 | 请求路径 | 返回内容 | 适用场景 |
 | --- | --- | --- |

@@ -1,10 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
+  API_AUTH_FAILURE_POLICY,
   API_RATE_LIMIT_POLICY,
+  AUTH_FAILURE_KEY_PREFIX,
+  consumeApiRateLimit,
+  consumeInMemoryRateLimit,
   consumeRateLimit,
   rateLimitKey,
   rateLimitWindow,
+  recordAuthFailure,
   resolveClientIp,
+  resolveRateLimiterBinding,
+  type RateLimitBinding,
 } from "./rate-limit";
 import { MemoryKV } from "./test-utils/memory-kv";
 
@@ -121,5 +128,151 @@ describe("consumeRateLimit", () => {
       (await consumeRateLimit(halfBroken, { bucket: "api", ip: "203.0.113.9", policy: API_RATE_LIMIT_POLICY, now }))
         .allowed
     ).toBe(true);
+  });
+});
+
+describe("consumeInMemoryRateLimit", () => {
+  it("窗口内允许 limit 次，超出后拒绝并给出重试秒数", () => {
+    const policy = { limit: 2, windowSeconds: 60 };
+    const options = { bucket: "mem-policy", subject: "203.0.113.31", policy, now };
+
+    expect(consumeInMemoryRateLimit(options).allowed).toBe(true);
+    expect(consumeInMemoryRateLimit(options).allowed).toBe(true);
+    const blocked = consumeInMemoryRateLimit(options);
+    expect(blocked.allowed).toBe(false);
+    if (!blocked.allowed) expect(blocked.retryAfterSeconds).toBeGreaterThanOrEqual(1);
+  });
+
+  it("不同计数对象各自计数，换窗口后重新计数", () => {
+    const policy = { limit: 1, windowSeconds: 60 };
+    expect(consumeInMemoryRateLimit({ bucket: "mem-subject", subject: "203.0.113.32", policy, now }).allowed).toBe(true);
+    expect(consumeInMemoryRateLimit({ bucket: "mem-subject", subject: "203.0.113.33", policy, now }).allowed).toBe(true);
+    expect(consumeInMemoryRateLimit({ bucket: "mem-subject", subject: "203.0.113.32", policy, now }).allowed).toBe(false);
+
+    const nextWindow = new Date(now.getTime() + 60_000);
+    expect(
+      consumeInMemoryRateLimit({ bucket: "mem-subject", subject: "203.0.113.32", policy, now: nextWindow }).allowed
+    ).toBe(true);
+  });
+});
+
+describe("consumeApiRateLimit", () => {
+  function memoryKv(): MemoryKV {
+    return new MemoryKV();
+  }
+
+  it("有 binding 时用 binding 计数，不读也不写 KV", async () => {
+    const kv = memoryKv();
+    const keys: string[] = [];
+    const binding: RateLimitBinding = {
+      limit: async (options) => {
+        keys.push(options.key);
+        return { success: true };
+      },
+    };
+
+    const outcome = await consumeApiRateLimit(
+      { RATE_LIMITER: binding, SUBBOOST_KV: kv as unknown as KVNamespace },
+      { bucket: "api", ip: "203.0.113.34", policy: API_RATE_LIMIT_POLICY, now }
+    );
+
+    expect(outcome.allowed).toBe(true);
+    expect(keys).toEqual(["api:203.0.113.34"]);
+    expect(kv.operationCount).toBe(0);
+  });
+
+  it("binding 判定超限时拒绝，并按 policy 窗口给出重试秒数", async () => {
+    const binding: RateLimitBinding = { limit: async () => ({ success: false }) };
+    const outcome = await consumeApiRateLimit({ RATE_LIMITER: binding }, {
+      bucket: "api",
+      ip: "203.0.113.35",
+      policy: API_RATE_LIMIT_POLICY,
+      now,
+    });
+
+    expect(outcome.allowed).toBe(false);
+    if (!outcome.allowed) {
+      expect(outcome.retryAfterSeconds).toBe(rateLimitWindow(API_RATE_LIMIT_POLICY, now).retryAfterSeconds);
+    }
+  });
+
+  it("binding 抛错时放行（fail-open）", async () => {
+    const binding: RateLimitBinding = {
+      limit: async () => {
+        throw new Error("binding down");
+      },
+    };
+    const outcome = await consumeApiRateLimit({ RATE_LIMITER: binding }, {
+      bucket: "api",
+      ip: "203.0.113.36",
+      policy: API_RATE_LIMIT_POLICY,
+      now,
+    });
+    expect(outcome.allowed).toBe(true);
+  });
+
+  it("没有 binding 时退回内存计数，且完全不碰 KV", async () => {
+    const kv = memoryKv();
+    const env = { SUBBOOST_KV: kv as unknown as KVNamespace };
+    const options = { bucket: "api", ip: "203.0.113.37", policy: { limit: 2, windowSeconds: 60 }, now };
+
+    expect((await consumeApiRateLimit(env, options)).allowed).toBe(true);
+    expect((await consumeApiRateLimit(env, options)).allowed).toBe(true);
+    expect((await consumeApiRateLimit(env, options)).allowed).toBe(false);
+    expect(kv.operationCount).toBe(0);
+  });
+});
+
+describe("resolveRateLimiterBinding", () => {
+  it("缺少 binding 或结构不对时返回 null", () => {
+    expect(resolveRateLimiterBinding(undefined)).toBeNull();
+    expect(resolveRateLimiterBinding({})).toBeNull();
+    expect(resolveRateLimiterBinding({ RATE_LIMITER: {} as RateLimitBinding })).toBeNull();
+    expect(resolveRateLimiterBinding({ RATE_LIMITER: { limit: async () => ({ success: true }) } })).not.toBeNull();
+  });
+});
+
+describe("recordAuthFailure", () => {
+  const ip = "203.0.113.38";
+  it("没有 binding 时把失败计数写在 authfail:* 前缀，绝不写 ratelimit:*", async () => {
+    const kv = new MemoryKV();
+    const env = { SUBBOOST_KV: kv as unknown as KVNamespace };
+
+    expect((await recordAuthFailure(env, { ip, now })).allowed).toBe(true);
+    expect((await recordAuthFailure(env, { ip, now })).allowed).toBe(true);
+
+    const authFailKeys = await kv.list({ prefix: AUTH_FAILURE_KEY_PREFIX });
+    expect(authFailKeys.keys).toHaveLength(1);
+    expect((await kv.list({ prefix: "ratelimit:" })).keys).toHaveLength(0);
+  });
+
+  it("超过阈值后返回 blocked，且不会继续写 KV", async () => {
+    const kv = new MemoryKV();
+    const env = { SUBBOOST_KV: kv as unknown as KVNamespace };
+
+    for (let index = 0; index < API_AUTH_FAILURE_POLICY.limit; index += 1) {
+      expect((await recordAuthFailure(env, { ip, now })).allowed).toBe(true);
+    }
+
+    const keys = (await kv.list({ prefix: `${AUTH_FAILURE_KEY_PREFIX}:api:${ip}:` })).keys;
+    const key = keys[0].name;
+    expect(kv.raw(key)).toBe(String(API_AUTH_FAILURE_POLICY.limit));
+
+    const blocked = await recordAuthFailure(env, { ip, now });
+    expect(blocked.allowed).toBe(false);
+    // 超限后只读不写：计数停在阈值上，KV 写入次数被 limit 卡住
+    expect(kv.raw(key)).toBe(String(API_AUTH_FAILURE_POLICY.limit));
+  });
+
+  it("有 binding 时鉴权失败计数也不落 KV", async () => {
+    const kv = new MemoryKV();
+    const binding: RateLimitBinding = { limit: async () => ({ success: false }) };
+    const outcome = await recordAuthFailure(
+      { RATE_LIMITER: binding, SUBBOOST_KV: kv as unknown as KVNamespace },
+      { ip, now }
+    );
+
+    expect(outcome.allowed).toBe(false);
+    expect(kv.operationCount).toBe(0);
   });
 });

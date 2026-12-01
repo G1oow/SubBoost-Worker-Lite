@@ -1,0 +1,374 @@
+# 全仓库审查待办清单
+
+> 来源：对 `dev` 分支（1.9.6）的一次只读全量审查，覆盖 `worker/`、`packages/`、`scripts/`、
+> `test/` 与 CI 配置。本文件是**待办清单**，不是已完成记录；每项都写了「证据 → 方案 → 验证 → 验收」，
+> 便于单独开 PR 跟踪。
+>
+> 约定：`[ ]` 未开始 / `[~]` 进行中 / `[x]` 已完成。优先级 `P0` 先做，`P0` 未清空不要动 `P2`。
+> 所有凭据、地址一律用占位符，不写真实值。
+
+---
+
+## 0. 优先级总览
+
+| 优先级 | 主题 | 项数 | 说明 |
+| --- | --- | --- | --- |
+| P0 | 未授权即可触发的资源耗尽 | 3 | 不打补丁就有可复现的 DoS 路径 |
+| P1 | 存储模型、密钥与抓取预算 | 8 | 上限自相矛盾、无法轮换密钥、并发丢更新 |
+| P2 | 可观测性与接口一致性 | 6 | 排障与数据一致性 |
+| P3 | 工程基线（CI / 测试 / 校验脚本） | 8 | 让上面这些不再回归 |
+| P4 | 管理端体验与性能 | 6 | 客户端可感知部分 |
+
+---
+
+## P0 — 未授权即可触发的资源耗尽
+
+### [x] P0-1 限流器改用 Cloudflare Rate Limiting，且不要在鉴权前写 KV
+
+- **证据**：`worker/src/router.ts:280`（限流在 `requireAdmin` 之前）、`worker/src/rate-limit.ts:84`（每次请求一次 `kv.put`）。
+- **影响**：`/api/*` 的未授权请求也会消耗限流计数写入。KV 免费额度为每天 1000 次写，任何人发约 1000 次
+  不带 `Authorization` 的 `GET /api/state` 就能把当日写入配额打空，连带打死「保存源」「写快照」「写状态」等路径，
+  而这些路径出问题只表现为 500，肉眼很难和限流联系起来。
+- **方案**：改用 Workers 原生 Rate Limiting binding（`env.RATE_LIMITER.limit({ key })`，不落 KV、无写入），
+  或在没有绑定时降级为「只对鉴权失败计数」。限流顺序调整为：`/api/health` 免限 → 校验 token →
+  失败按 IP 计数（锁定爆破）→ 成功后按 IP 做业务限流。
+- **验证**：`worker/src/rate-limit.test.ts` 补「未授权请求不产生 KV 写」用例；本地用 `wrangler dev`
+  并发打 200 次无 token 请求，确认 KV 无新增 `ratelimit:*` 键。
+- **验收**：无 token 的请求不再写 KV；`429` 仍带 `retry-after`；`RateLimitOutcome` 的 fail-open 行为有测试说明。
+
+### [x] P0-2 `/sub/*` 与 `/s/*` 增加限流与负缓存
+
+- **证据**：`worker/src/router.ts:874`（`/sub/`）、`:896`（`/s/`）两条路径完全没有限流；
+  `worker/src/store.ts:385`（未知 token 一次请求 = `tokidx:*` + 整个 `meta:subs` 两次读）。
+- **影响**：KV 免费额度为每天 10 万次读，未授权请求发 5 万次即可打空；同时未命中路径会走
+  `generateSubscription` 触发上游抓取（`worker/src/pipeline.ts:333`），构成放大。
+- **方案**：给两条入口加「IP + 凭据」双维度限流；未命中结果用 Cache API（`caches.default`，免费、不占 KV 配额）
+  做 60 秒负缓存；`no-nodes` 也做短负缓存，避免每次请求都重试上游。
+- **验证**：`worker/src/router.test.ts` 补「未知 token 第二次请求不再读 KV」「超过阈值返回 429」。
+- **验收**：未知 token 的热路径只读 `tokidx:*`；连续请求的第二跳开始命中缓存。
+
+### [x] P0-3 短码熵从 48 bit 提到 ≥ 96 bit
+
+- **证据**：`worker/src/crypto.ts:128`（6 字节 → 8 字符）、`worker/src/types.ts:51`（`SHORT_CODE_LENGTH = 8`）、
+  `worker/src/store.ts:408`（去重靠 get-then-put，非原子）。
+- **影响**：短码是**只带凭据即可访问的公开链接**，48 bit 在无前置限流（见 P0-2）时可被离线/在线枚举；
+  去重竞态本身也可能两条订阅拿到同一码。
+- **方案**：短码改 12 字节（16 字符 base64url，96 bit）；`SHORT_CODE_PATTERN`、`generateShortCode` 同步改；
+  已签发的 8 字符短码按原长度继续接受（读路径放宽正则即可），不做强制迁移。
+- **验证**：`worker/src/crypto.test.ts`、`worker/src/store.test.ts` 补新长度与「旧短码仍可解析」用例。
+- **验收**：新签发短码为 16 字符；存量 8 字符短码不失效；`/s/<code>` 的 404 与 200 语义不变。
+
+---
+
+## P1 — 存储模型、密钥与抓取预算
+
+### [x] P1-1 修掉源存储的两套上限自相矛盾
+
+- **证据**：`worker/src/types.ts:20`（`MAX_SOURCES = 50`）、`:34`（`MAX_MANUAL_TEXT_BYTES = 512 KiB`）、
+  `worker/src/errors.ts:24`（`BODY_LIMITS.large = 1 MiB`）、`worker/src/store.ts:181`（所有源写成一个 KV 值）。
+- **影响**：512 KiB 明文经加密 + base64url 后约 700 KB/源，50 个约 34 MB，超过 KV 单值 25 MiB；
+  反向上限更早触发——`PUT /api/sources` 的 body 只允许 1 MiB，**两个 512 KiB 的手动源就存不进去**，
+  用户看到的是 413，与界面提示的「每源最多 512 KiB」互相矛盾。
+- **方案**：改为「总量预算 + 单源上限」双约束，例如单源 256 KiB、全仓库手动文本合计 2 MiB，
+  超限时在 `validateSources` 里给出明确中文报错；同时令 `BODY_LIMITS.large` 不小于总量预算。
+- **验证**：`worker/src/router.test.ts` 补总量超限用例；`worker/src/store.test.ts` 补「接近上限仍可保存」。
+- **验收**：任意「界面允许的组合」都能保存成功；超限报错指出具体是哪个源。
+
+### [ ] P1-2 源与订阅改「单记录 + 索引」
+
+- **证据**：`worker/src/store.ts:181`、`:274`、`:300`（读写整个数组）；`:558`（`acquireLock` 非原子）。
+- **影响**：两个管理员/脚本同时保存会丢更新；每次保存重写整表，KV 值与写入成本随规模线性上涨；
+  `/sub/<token>` 为了找一个订阅要读整张表。
+- **方案**：改为 `src:{id}` / `sub:{id}` 单记录 + `idx:sources` / `idx:subs` 顺序表；`/sub/<token>` 只读索引与非命中时的单条记录。
+  控件的排序只改索引表。
+- **验证**：`worker/src/store.test.ts` 补并发写（两条并行 `saveSources`）不丢记录的用例；
+  `MemoryKV` 需支持并发语义（或在测试里显式串行化并加注释说明限制）。
+- **验收**：单条记录的读写在一次 KV 操作内完成；`/sub/<token>` 热路径读数 ≤ 2。
+
+### [x] P1-3 快照与缓存里的节点凭据按同一威胁模型处理
+
+- **证据**：`worker/src/types.ts:103`（源 payload 加密）vs `:161`（`SnapshotRecord.nodes` 明文）、
+  `:170`（`CacheRecord.yaml` 明文），`worker/src/store.ts:514`、`:528`。
+- **影响**：`payloadEnc` 想保护的「静态不落明文凭据」被下游快照与 YAML 缓存抵消——同样的
+  server / port / 密码 / UUID 在 `nodes:*` 与 `cache:*` 里是明文。要么补齐，要么明确写进文档当已知取舍。
+- **方案二选一**（建议 A）：
+  - A. 快照与缓存同样用 `encryptString` 包裹（读写各一次 AES，成本可接受），键名前缀改为 `nodes:`/`cache:` 不变；
+  - B. 不加密，但把「KV 内快照与缓存为明文」写进 `docs/`，并在 README 的安全说明里点出前置条件（Cloudflare 账号隔离）。
+- **验证**：选 A 时补「写入后 KV 原文不含密码字段」的断言测试。
+- **验收**：威胁模型在代码与文档里一致，不再「源加密、快照明文」。
+
+### [x] P1-4 密文加 key id，支持密钥轮换
+
+- **证据**：`worker/src/crypto.ts:84`（`v1:iv:ct`，无 key id）、`worker/src/store.ts:54`（`requireEncryptionKey` 单密钥）。
+- **影响**：`ENCRYPTION_KEY` 一换，全部源与订阅不可解，只能重新录入（`package.json` 的 binding 描述已承认）。
+  运维上等于「密钥永不能轮换」，这在发生过泄露时是无法接受的。
+- **方案**：密文格式改为 `v2:<keyid>:<iv>:<ct>`，其中 `keyid = HKDF(secret)` 前 8 字节或显式配置的 id；
+  解密按 keyid 选密钥，环境变量支持「新密钥在前、旧密钥在后」的多值形式；`v1:` 继续可解。
+- **验证**：`worker/src/crypto.test.ts` 补「新密钥解密旧密文」「未知 keyid 报明确错误」。
+- **验收**：换 `ENCRYPTION_KEY` 后存量数据仍可读，新写入用新密钥。
+
+### [x] P1-5 `ADMIN_TOKEN` 支持多值并存（无损轮换）
+
+- **证据**：`worker/src/auth.ts:5`（单值 `env.ADMIN_TOKEN`）。
+- **影响**：轮换 token 必须「改环境变量 → 立刻重新部署」，期间所有已登录端掉线；也不支持临时下发第二把凭据。
+- **方案**：`ADMIN_TOKEN` 允许逗号/空白分隔多值，任一匹配即通过；比较仍走 `timingSafeEqual` 并遍历全部候选
+  （不做短路，避免泄露「第几把是有效的」）。
+- **验证**：`worker/src/auth.test.ts` 补「旧 token + 新 token 同时可用」「都不匹配时仍 401」。
+- **验收**：轮换流程可写成「先加新、再用新登录、最后删旧」，无需停机。
+
+### [x] P1-6 刷新锁改原子实现，并与软超时对齐
+
+- **证据**：`worker/src/store.ts:558`（get-then-put）、`worker/src/types.ts:17`（`TTL_LOCK = 600`）vs
+  `:37`（`REFRESH_SOFT_DEADLINE_MS = 12 min`）。
+- **影响**：cron 与手动刷新可同时进入；且锁 TTL 短于刷新预算，长跑一定被第二个实例闯入，可能出现
+  同一订阅被两个刷新并发重写缓存。
+- **方案**：短期把 `TTL_LOCK` 提到 `REFRESH_SOFT_DEADLINE_MS + 余量`（≥ 15 min）；中期改 Durable Object
+  单例或 Queues 单消费者做互斥。
+- **验证**：`worker/src/pipeline.test.ts` 补「锁被占用时返回 skipped」与「TTL ≥ 预算」断言。
+- **验收**：并发触发刷新时只有一个真的跑；锁不会在刷新过程中过期。
+
+### [x] P1-7 按需生成的时间预算与 `fetchText` 的尝试预算对齐
+
+- **证据**：`worker/src/pipeline.ts:323`（`ON_DEMAND_SOFT_DEADLINE_MS = 20s`，只在发起抓取前检查）、
+  `worker/src/sources.ts:64`（不传 `timeoutMs`/`maxRetries`）、`worker/src/safe-fetch.ts:44`（默认 15s × 3 次尝试）。
+- **影响**：单源最坏 45s，6 并发时客户端早已超时，用户看到「订阅拉取失败」而服务端还在跑。
+- **方案**：`refreshSource` 接受并透传 `timeoutMs`/`maxRetries`；pipeline 用「剩余预算」计算单次超时，
+  并在预算耗尽时直接放弃剩余源（而不是发起新的完整超时）。
+- **验证**：`worker/src/safe-fetch.test.ts`、`worker/src/pipeline.test.ts` 用假时钟补「预算耗尽后不再发起抓取」。
+- **验收**：按需生成路径的总耗时上限可被常量推导，不再依赖运气。
+
+### [x] P1-8 SSRF 补端口白名单与整链预算
+
+- **证据**：`worker/src/ssrf.ts:185`（只校验协议与主机）、`worker/src/safe-fetch.ts:97`（每跳同等 15s）。
+- **影响**：`http://<host>:22` 之类的非常规端口可用于探测内网服务；重定向链最坏 4 × 15s。
+- **方案**：`validatePublicHttpUrl` 增加端口白名单（默认 80/443，可配置少量常用替代端口）；
+  重定向链共享一个 `AbortSignal.timeout` 与总字节预算。
+- **验证**：`worker/src/ssrf.test.ts` 补端口用例；`worker/src/safe-fetch.test.ts` 补「整链超时」。
+- **验收**：非常规端口被拒绝且错误信息可读；重定向链有确定的时间上限。
+
+---
+
+## P2 — 可观测性与接口一致性
+
+### [x] P2-1 `/api/dashboard` 改用批量快照读
+
+- **证据**：`worker/src/router.ts:346`（逐源 `getSnapshot`，N 次往返）vs `worker/src/store.ts:489`（已有 `getSnapshots`）。
+- **方案**：改用 `getSnapshots` 后组装 `Map`；顺手把 `/api/state` 与 `/api/dashboard` 共用的读取抽成一个函数。
+- **验收**：仪表板请求的 KV 操作次数为常数级（分片读），并有测试断言读次数。
+
+### [x] P2-2 结构化日志与耗时
+
+- **证据**：`worker/src/router.ts:924`、`worker/src/index.ts:44`（只打 `err.name`，无路径、无耗时、无 request id）。
+- **方案**：加轻量 `logEvent({ event, path, status, ms, requestId })`，错误码与 message 白名单化；
+  不打印 URL、token、节点凭据。
+- **验收**：线上日志能定位「哪条路径、哪个阶段、耗时多少」；仓库卫生检查仍通过（无敏感值）。
+
+### [x] P2-3 刷新状态可反映「多久没成功刷新」
+
+- **证据**：`worker/src/pipeline.ts`（此前只在正常结束的路径写 `StatusRecord`）、`worker/src/types.ts`。
+- **方案**：失败也写状态（带 `error`），`/api/state` 暴露 `staleAfterMs`，管理端据此提示。
+- **验收**：cron 连续失败时管理端能看出「上次成功刷新在 N 小时前」。
+- **本轮实现**：`StatusRecord` 新增可选 `ok` / `lastSuccessAt` / `error`（旧记录缺省按「未知」处理，
+  不误报）；整轮刷新抛异常时也落状态并保留上次成功时间，锁照旧释放。`/api/state` 新增 `statusStaleAfterMs`
+  （`STATUS_STALE_AFTER_MS = 24h`，连续两轮定时刷新未成功才提示陈旧）。管理端新增
+  `worker/ui/src/lib/status-staleness.ts` 纯函数与状态页「上次成功」指标 + 告警条。
+
+### [ ] P2-4 cron 增加自愈与告警
+
+- **证据**：`wrangler.jsonc` 的 `triggers.crons` 只有 `0 */12 * * *`（每天两次，失败不重试）。
+- **方案**：加一条每小时触发的轻量任务，只刷新「快照超过 24h 或上次失败」的源；保持幂等，仍走同一把锁。
+- **验收**：人为让一次 cron 失败，下一小时能自动补上；日志中有触发来源区分。
+
+### [x] P2-5 `/api/config` 加 schema 校验
+
+- **证据**：`worker/src/router.ts`（原 `PUT /api/config` 收任意 JSON 对象直接落库，靠 `preview` 兜底）。
+- **方案**：至少校验顶层键类型（数值/布尔/字符串），非法时 400 并指出字段；
+  未知键保留（前向兼容），但要受 `MAX_*` 预算约束。
+- **验收**：写入明显非法配置不会污染 KV；管理端拿到可读报错。
+- **本轮实现**：新增 `packages/core/src/config/validate.ts`（零依赖，`packages/core` 仍是纯函数）。
+  `CONFIG_FIELD_SPECS` 登记已知顶层字段的形状与预算（端口范围、`dnsYaml` 256 KiB、URL 2048 字符等）；
+  `ConfigFieldCoverage` 是编译期护栏——`UserConfig` 新增字段而没登记时直接编译失败，避免手工清单漂移。
+  未知键原样保留、只写部分字段的配置照旧可保存。路由在写入前校验，失败返回 400 `VALIDATION_ERROR`
+  并列出「字段名 + 期望类型」（最多 6 条）。
+
+### [x] P2-6 确认 `_headers` 在生产部署上真的生效
+
+- **证据**：`worker/ui/public/_headers`（SPA 的 CSP/XFO/HSTS），`wrangler.jsonc` 用 `assets.directory`。
+- **风险**：若 Cloudflare 静态资源不消费该文件，管理端就没有 CSP 与 `X-Frame-Options`，
+  而 `localStorage` 里存着管理 token。
+- **方案**：部署后校验 `content-security-policy` / `x-frame-options`；
+  不生效则在 Worker 侧对 HTML 响应补头（`env.ASSETS.fetch` 的响应加 `withSecurityHeaders`）。
+- **验收**：线上页面响应带完整安全头，并有回归测试锁住。
+- **本轮实现（实测通过，无需改代码）**：
+  在 Cloudflare 账号上临时部署一份与生产同构的静态资源配置（同名 assets 目录，同样的
+  `not_found_handling` / `run_worker_first`），Worker 侧用 `env.ASSETS.fetch()` 取页面并把
+  响应头回传为 JSON。以文档路径 `/`（真实访问的管理页地址）为目标实测，静态资源响应带全：
+  `content-security-policy`（含主题脚本哈希）、`x-frame-options: DENY`、`strict-transport-security`、
+  `x-content-type-options: nosniff`、`referrer-policy: strict-origin-when-cross-origin`、`permissions-policy`，
+  且 `cache-control` 被 `_headers` 的 `/` 规则覆盖为 `no-store`（`/index.html` 单独取也是同样一组头）。
+  结论：`_headers` 生效，**不需要**在 Worker 侧补头。
+  Cloudflare 文档另有一条硬约束：`_headers` 不作用于「Worker 代码生成的响应」，
+  因此文档路径必须留在静态资源侧——已由 `test/regression/tooling/worker-assets-headers.test.ts` 锁住。
+  临时 Worker 验证完即删除，未留残余资源。
+
+---
+
+## P3 — 工程基线
+
+### [x] P3-1 CI 触发补 `dev`，并加显式构建断言
+
+- **证据**：`.github/workflows/ci.yml:7`（只监听 `main` 与 `ryan/**`），而仓库远端只有 `dev` / `main`。
+- **方案**：`push.branches` 改为 `[main, dev]`；加 `npm run worker:build` 步骤并断言
+  `worker/dist/index.html` 与 `assets/*.js` 存在；补 `cache: npm`、`concurrency` 取消、`timeout-minutes`。
+- **验收**：直推 `dev` 会跑 CI；构建失败能让流水线红。
+
+### [x] P3-2 `test:unit` 补跑 `test/regression/core/**`
+
+- **证据**：`vitest.config.ts:33`（include 未含 `test/regression/core/**`），18 个回归文件只在 `test:coverage` 里跑。
+- **方案**：include 补该 glob（或让 `test:unit` 直接复用 coverage 配置的 include）。
+- **验收**：`npm run test:unit` 的用例数包含 `test/regression/core` 下的全部文件。
+
+### [x] P3-3 覆盖率纳入 `worker/**`
+
+- **证据**：`vitest.coverage.ts:20`（include 只有 `packages/**`、`scripts/**`）。
+- **方案**：加入 `worker/src/**`（先只做报告不加阈值，一个版本后按实际值设阈值）。
+- **验收**：`npm run test:coverage` 输出里能看到 `worker/src` 的覆盖率数字。
+
+### [ ] P3-4 ESLint 升 type-checked
+
+- **证据**：`eslint.config.mjs:24`（关掉 `no-explicit-any` / `no-unused-vars`），无 `no-floating-promises`。
+- **方案**：引入 `tseslint.configs.recommendedTypeChecked`（或先只开 `no-floating-promises`、
+  `no-misused-promises`、`await-thenable`），逐包修。
+- **验收**：改动后 `npm run lint` 仍 0 warning；新增的 `void somePromise` 会被拦。
+
+### [x] P3-5 `check:version` 覆盖 `TEST_FILES` 与 `README.en.md`
+
+- **证据**：`scripts/check-version.cjs:102`（`check()` 只校验 `PACKAGE_FILES` + `TEXT_TARGETS`）、
+  `:53`（`TEST_FILES` 只被 `--set` 写、从不被校验）；`README.en.md:16` 仍是 `0.14.1`。
+- **方案**：`collectVersions` 遍历 `[...TEXT_TARGETS, ...TEST_FILES]`；把 `README.en.md` 徽章加入 `TEXT_TARGETS`；
+  修正 `:42` 正则字符类缺 `-` 的问题（否则带 `-beta-1` 的版本匹配不到）。
+- **验收**：`npm run check:version` 能发现 README.en.md 的漂移与测试里的旧版本号。
+
+### [x] P3-6 部署脚本：dry-run 无副作用、失败可回滚、错误不吞
+
+- **证据**：`scripts/lib/deploy-runner.cjs:103`（先上传 Secret 再 deploy，新密钥先落到旧代码）、
+  `:44`（dry-run 仍会真实 list/create KV namespace）、`scripts/deploy-worker.cjs:56`（`runWrangler` 未设 `maxBuffer`）。
+- **方案**：dry-run 走纯本地校验分支；`maxBuffer` 提到 32 MB 并截断输出；
+  密钥上传顺序改为「先 deploy 代码（兼容新旧密钥）→ 再轮换密钥」；失败时输出「已上传的 Secret 名称」清单（不打印值）。
+- **验收**：`npm run worker:deploy:dry-run` 不产生任何远端副作用；错误信息不再被 ENOBUFS 掩盖。
+
+### [x] P3-7 依赖巡检与生成数据校验
+
+- **证据**：`.github/` 下无 `dependabot.yml`；`package.json` 无 `audit` 脚本；`geo:build --check` 未在 CI 执行。
+- **方案**：加 Dependabot（npm + actions，周更）；CI 加 `npm audit --omit=dev --audit-level=high`；
+  CI 加 `node scripts/build-ip-country-data.cjs --check`。
+- **验收**：依赖告警与 IP 库漂移都能在 CI 暴露。
+
+### [x] P3-8 统一 tsconfig 链与 target
+
+- **证据**：`tsconfig.json:21`（`target: ES2017`）vs `tsconfig.base.json:16`（`target: ES2020`），两条 extends 链并存。
+- **方案**：删掉重复选项，只留 `tsconfig.base.json` 作为唯一来源，根配置 `extends` 它。
+- **验收**：`npm run worker:typecheck` 与各包 typecheck 行为不变。
+
+---
+
+## P4 — 管理端体验与性能
+
+### [x] P4-1 `api-client` 支持取消与超时
+
+- **证据**：`worker/ui/src/lib/api-client.ts:25`（无 `signal`、无超时）。
+- **方案**：`ApiClientOptions` 加 `timeoutMs`（默认 20s）与 `signal`；组件卸载/切页时 abort。
+- **验收**：`api-client.test.ts` 补「超时抛可读错误」「abort 后不再写回 state」。
+
+### [x] P4-2 去掉保存后的重复往返
+
+- **证据**：`worker/ui/src/app.tsx:347`（`PUT /api/sources` → `await loadState()` → `/api/dashboard` effect → `POST /api/refresh`）。
+- **方案**：直接用响应体更新 state，不再 `loadState()`；`/api/refresh` 只更新 `status` 字段；
+  仪表板统计改为「数据版本号变化才刷新」而不是挂在 `state` 上。
+- **验收**：一次保存的请求数从 4 降到 2；网络面板可核对。
+
+### [x] P4-3 `loadState` 加请求序号守卫
+
+- **证据**：`worker/ui/src/app.tsx:138`（无 requestId/abort），对比 `config-chains-section.tsx:140` 已有守卫。
+- **方案**：抽 `useAsyncResource` / `useLatestRequest`，统一处理序号与卸载。
+- **验收**：连续两次刷新乱序返回时，旧响应不覆盖新状态（补组件测试）。
+
+### [x] P4-4 修未处理 Promise 拒绝
+
+- **证据**：`worker/ui/src/app.tsx:303`（`handleRefresh` 只有 `try/finally`），调用点 `void handleRefresh()`。
+- **方案**：`handleRefresh` 内部 `catch` 并 toast；所有 `void promise` 改为显式 `.catch()` 或包一层 `fireAndForget()`。
+- **验收**：断网点击刷新不产生 unhandled rejection（控制台无红字）。
+
+### [x] P4-5 修 O(n²) 渲染
+
+- **证据**：`worker/ui/src/components/config-nodes-section.tsx:456`（`canvasOrder.indexOf` 每卡片一次）。
+- **方案**：渲染前建 `Map<key, index>`；同类问题（`visibleIds.map(id => list.find(...))` 三处）一并改。
+- **验收**：1000 节点画布的拖拽帧率有实测对比（至少给出一次 before/after 的 `performance` 采样）。
+
+### [x] P4-6 弹窗与键盘可达性补齐
+
+- **证据**：`sources-panel.tsx:419`、`subscriptions-panel.tsx:592`、`subscription-share-dialog.tsx:314` 等缺 `DialogDescription`；
+  `packages/ui/src/motion/segmented-control.tsx:48` 有 `role="tablist"` 但无 roving tabIndex。
+- **方案**：补 `aria-describedby`（或显式 `aria-describedby={undefined}`）；分段控件补方向键与 roving tabIndex；
+  加 skip link 与换页 `document.title`。
+- **验收**：`npm run lint`（含 jsx-a11y）通过；Tab 键从浏览器地址栏到主内容不超过 2 次。
+
+---
+
+## 明确不做（避免下次重复讨论）
+
+- **不引入数据库 / Durable Objects 作为主存储**：项目定位是「只依赖 Workers + KV」，P1-1/P1-2 用记录拆分解决，
+  不改成 DO 存业务数据；DO 只考虑用于互斥锁（P1-6）。
+- **不做多用户与 RBAC**：单 `ADMIN_TOKEN` 是这个形态的既定取舍，只补轮换能力（P1-5）。
+- **不换成前端框架无关的状态库**：`app.tsx` 的 props 下发结构保留，只抽公共 hook（P4-3）。
+- **不为前端加虚拟化**：与跨行拖拽不兼容（见 `AGENTS.md` 已知陷阱），只做 `Map` 索引优化（P4-5）。
+
+---
+
+## 待确认事项（静态审查无法定论）
+
+| 项 | 为什么不能定论 | 怎么确认 |
+| --- | --- | --- |
+| `_headers` 是否被 Workers 静态资源消费 | 本地无部署环境，仓库里看不出运行时行为 | **已确认（P2-6）：真实部署实测生效**，另加回归测试防止文档路径被收进 Worker |
+| `deploy-runner` 的 dry-run 真实副作用 | 需要实际跑一次才会创建/列举 KV | 在测试账号上跑 `worker:deploy:dry-run`（对应 P3-6） |
+| `check-repo-hygiene` 在无 git 环境下的行为 | 只在 CI/本地两种环境下有意义，未构造环境验证 | 在无 `.git` 的临时副本里跑一次 |
+| Workers KV 单值上限触发的真实报错形态 | 未构造 25 MiB 以上的值实测 | 用本地 mock KV 或临时命名空间灌一个超限值 |
+
+---
+
+## 建议的执行批次
+
+1. **批次一（安全，1 个 PR）**：P0-1、P0-2、P0-3 + P1-8。
+2. **批次二（存储与密钥，1–2 个 PR）**：P1-1、P1-2、P1-4、P1-5（P1-3 先定方案 A/B 再动）。
+3. **批次三（基线，1 个 PR）**：P3-1 ~ P3-5、P3-7、P3-8。
+4. **批次四（运行质量）**：P1-6、P1-7、P2-1 ~ P2-5。
+5. **批次五（管理端）**：P4-1 ~ P4-6。
+
+每批次完成都要跑 `npm run lint && npm run test:unit && npm run worker:typecheck && npm run worker:build`，
+涉及管理端改动还要按 `AGENTS.md` 的要求重启本地预览并交回可用访问信息。
+
+---
+
+## 本轮进度
+
+### 1.10.0（已完成）
+
+已完成（`[x]`）：P0-1、P0-2、P0-3、P1-1、P1-3、P1-4、P1-5、P1-6、P1-7、P1-8、P2-1、P2-2、P2-3、
+P2-5、P2-6、P3-1、P3-2、P3-3、P3-5、P3-6、P3-7、P3-8、P4-1、P4-2、P4-3、P4-4、P4-5、P4-6。
+
+（刷新陈旧度、`/api/config` 类型校验、`_headers` 实机确认与前面的安全加固、密钥轮换、工程基线、
+管理端修正同批作为 1.10.0 发布；`v1.10.0` 此前从未打 tag。）
+
+仍未做（保持 `[ ]`），原因写在下面：
+
+| 项 | 原因 |
+| --- | --- |
+| P1-2 单记录 + 索引 | 结构性重写，会同时动 `store.ts` 全部读写路径与 `MemoryKV` 的并发语义。注意 KV 没有条件写：改完只能降写入成本与读放大，并发丢更新窗口不会真正消除。建议单独一个版本做，并补真实 Workers 运行时的集成测试 |
+| P2-4 cron 自愈 | 属于新功能，且**依赖 P2-3 已落地的「上次成功/上次失败」判据**；需要给 `refreshAll` 增加「只刷陈旧源」的模式并配 `crons` 第二条触发。用户已确认本轮不做 |
+| P3-4 ESLint type-checked | 一次开全量会暴露大量既有告警；两条合法路径（整仓清债 / 按模块分批）都超出本轮范围。用户已确认本轮不做 |
+
+审查中另外记录、但未列入本清单的两点：
+
+- `resolveClientIp` 在缺少 `cf-connecting-ip` 时信任 `x-forwarded-for`：在「Workers 前面再挂一层代理」的部署形态下限流键可被伪造。当前云端部署一定带 `cf-connecting-ip`，所以未改。
+- `negativeCacheKey` 把订阅 token 直接拼进 Cache API 的 key。Cache key 不进 HTTP 日志也不进 Logpush，属于可接受的取舍；若要更严，可改成把凭据先 sha256 再入 key（函数与调用点需改异步）。
+- 文档里长期写作 `AES-256-GCM`，实际实现是 AES-256-GCM。这是既有笔误，不属于本轮改动范围，建议单独修正。

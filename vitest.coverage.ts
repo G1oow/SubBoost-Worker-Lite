@@ -1,13 +1,18 @@
 import { defineConfig, mergeConfig } from "vitest/config";
 import baseConfig from "./vitest.config";
 
+// 改动前的全局阈值（lines/statements/functions=97、branches=96）保持不放松，
+// 但只绑定到原统计范围 packages/** 与 scripts/**：用一个花括号 glob 合并两个目录，
+// 语义等价于原来的全局口径；worker/src/** 先只统计，下个版本按实际值收紧。
 const coverageThresholds = {
-  lines: 97,
-  statements: 97,
-  functions: 97,
-  // 分支阈值 96：清理掉旧前端后，剩余代码以 core 解析/生成引擎为主，
-  // 其真实分支覆盖约 96.2%，原 97% 是被大量 UI 代码摊平出来的。
-  branches: 96,
+  "{packages,scripts}/**": {
+    lines: 97,
+    statements: 97,
+    functions: 97,
+    // 分支阈值 96：清理掉旧前端后，剩余代码以 core 解析/生成引擎为主，
+    // 其真实分支覆盖约 96.2%，原 97% 是被大量 UI 代码摊平出来的。
+    branches: 96,
+  },
 } as const;
 
 export default mergeConfig(
@@ -20,6 +25,8 @@ export default mergeConfig(
         include: [
           "packages/**/*.{ts,tsx,js,cjs,mjs}",
           "scripts/**/*.{ts,tsx,js,cjs,mjs}",
+          // worker/src 先只报告覆盖率，不设阈值：下个版本按实际值收紧。
+          "worker/src/**/*.{ts,tsx,js,cjs,mjs}",
         ],
         exclude: [
           "**/*.{test,spec}.{ts,tsx,js,cjs,mjs}",

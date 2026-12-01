@@ -56,7 +56,7 @@ export function SubscriptionImportDialog({
 
   return (
     <Dialog open={subscription !== null} onOpenChange={(next) => (next ? undefined : onClose())}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="sm:max-w-md" aria-describedby={undefined}>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Icon icon={Smartphone} size="md" className="text-fg-60" />

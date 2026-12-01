@@ -10,15 +10,20 @@ const {
   parseNamespaceList,
   pickNamespaceId,
   readRequiredSecrets,
+  REQUIRED_SECRETS,
 } = require("./deploy-config.cjs");
+/** dry-run 用的占位 id：格式合法，但不对应任何真实 namespace */
+const DRY_RUN_KV_ID = "00000000000000000000000000000000";
+
 
 /**
  * 确保 KV namespace 存在。
  * 优先级：环境变量显式 id → wrangler 配置里已写死的 id → 按标题复用 → 按标题新建。
  * 配置里已有真实 id 时不能跳过它去新建，否则部署会绑到一个空 namespace 上。
  * 返回 { id, created }；无法确定时抛错。
+ * `allowCreate: false`（dry-run 用）时绝不新建：找不到就返回 DRY_RUN_KV_ID 交给配置校验。
  */
-async function ensureKvNamespace({ deps, kvTitle, explicitId, pinnedId, log }) {
+async function ensureKvNamespace({ deps, kvTitle, explicitId, pinnedId, log, allowCreate = true }) {
   if (explicitId) {
     log(`使用环境变量指定的 KV namespace id：${explicitId}`);
     return { id: explicitId, created: false };
@@ -39,6 +44,11 @@ async function ensureKvNamespace({ deps, kvTitle, explicitId, pinnedId, log }) {
   if (existing) {
     log(`复用已存在的 KV namespace「${kvTitle}」：${existing}`);
     return { id: existing, created: false };
+  }
+
+  if (!allowCreate) {
+    log(`未找到 KV namespace「${kvTitle}」，dry-run 不创建，使用占位 id 校验配置`);
+    return { id: DRY_RUN_KV_ID, created: false };
   }
 
   log(`未找到 KV namespace「${kvTitle}」，正在创建…`);
@@ -82,13 +92,23 @@ async function runDeploy({ deps, env = {}, dryRun = false, kvTitle, log = () => 
   const configText = deps.readConfig();
   const pinnedId = findPinnedKvNamespaceId(configText);
 
-  const namespace = await ensureKvNamespace({
-    deps,
-    kvTitle,
-    explicitId: env.SUBBOOST_KV_ID?.trim(),
-    pinnedId,
-    log,
-  });
+  const explicitId = env.SUBBOOST_KV_ID?.trim();
+  let namespace;
+  if (dryRun && !explicitId && !pinnedId) {
+    // dry-run 不碰远端：没有可用 id 时既不查列表也不建 namespace，用占位 id 走通
+    // 「注入 + 校验配置」这一段。旧实现在 dry-run 里会真的新建 namespace。
+    log("dry-run：没有可用的 KV id，跳过查询与创建，用占位 id 校验配置");
+    namespace = { id: DRY_RUN_KV_ID, created: false };
+  } else {
+    namespace = await ensureKvNamespace({
+      deps,
+      kvTitle,
+      explicitId,
+      pinnedId,
+      allowCreate: !dryRun,
+      log,
+    });
+  }
 
   const { text: appliedConfig, mode } = applyKvNamespaceId(configText, namespace.id);
   if (mode === "overridden") {
@@ -100,15 +120,24 @@ async function runDeploy({ deps, env = {}, dryRun = false, kvTitle, log = () => 
   try {
     deps.writeConfig(generatedConfig);
 
-    if (!skipSecrets) {
-      log("上传 Secret（经 stdin，不落盘）…");
-      await deps.uploadSecrets(buildSecretPayload(secrets));
-      log("Secret 上传完成");
-    }
-
+    // 先部署代码、再上传 Secret：轮换密钥时新值（例如 ENCRYPTION_KEY 的多值形式）需要
+    // 先有能读懂它的代码；反过来做会让旧代码在窗口期解不开已有数据。
     log("开始部署 Worker…");
     await deps.deploy(configPath, { dryRun });
     log(dryRun ? "Dry-run 完成（未实际上传）" : "部署完成");
+
+    if (!skipSecrets) {
+      log("上传 Secret（经 stdin，不落盘）…");
+      try {
+        await deps.uploadSecrets(buildSecretPayload(secrets));
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        throw new Error(
+          `Worker 已部署，但 Secret 上传失败，线上仍在用旧密钥（未上传：${REQUIRED_SECRETS.join("、")}）。\n${reason}`
+        );
+      }
+      log("Secret 上传完成");
+    }
   } finally {
     // 生成的配置含真实 KV id，无论成功失败都删除
     try {
@@ -121,4 +150,4 @@ async function runDeploy({ deps, env = {}, dryRun = false, kvTitle, log = () => 
   return { namespaceId: namespace.id, created: namespace.created, secretsUploaded: !skipSecrets };
 }
 
-module.exports = { ensureKvNamespace, runDeploy };
+module.exports = { DRY_RUN_KV_ID, ensureKvNamespace, runDeploy };

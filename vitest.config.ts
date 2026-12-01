@@ -34,6 +34,7 @@ export default defineConfig({
       "packages/core/src/**/*.test.ts",
       "packages/server-core/src/**/*.test.ts",
       "packages/ui/src/**/*.test.ts",
+      "test/regression/core/**/*.test.ts",
       "test/regression/tooling/**/*.test.ts",
       "worker/src/**/*.test.ts",
       "worker/ui/src/**/*.test.ts",

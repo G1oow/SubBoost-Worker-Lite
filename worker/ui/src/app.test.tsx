@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import * as React from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { Toaster } from "@subboost/ui/components/ui/toaster";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./app";
 import { ADMIN_TOKEN_STORAGE_KEY } from "./lib/admin-token";
@@ -61,7 +62,8 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 /** 按路由返回响应；`saveStatus` 用来模拟保存失败 */
-function stubApi(options: { saveStatus?: number } = {}) {
+/** 按路由返回响应；saveStatus / refreshStatus 用来模拟保存或刷新失败 */
+function stubApi(options: { saveStatus?: number; refreshStatus?: number; refreshError?: boolean } = {}) {
   const calls: RecordedCall[] = [];
   const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);
@@ -75,7 +77,12 @@ function stubApi(options: { saveStatus?: number } = {}) {
       const body = JSON.parse(String(init?.body ?? "{}")) as { sources: AppState["sources"] };
       return jsonResponse({ sources: body.sources });
     }
-    if (path === "/api/refresh" && method === "POST") return jsonResponse({ status: REFRESHED_STATUS });
+    if (path === "/api/refresh" && method === "POST") {
+      if (options.refreshError) throw new TypeError("Failed to fetch");
+      const status = options.refreshStatus ?? 200;
+      if (status !== 200) return jsonResponse({ error: "刷新失败" }, status);
+      return jsonResponse({ status: REFRESHED_STATUS });
+    }
     return jsonResponse({ error: "not found" }, 404);
   });
   vi.stubGlobal("fetch", fetchImpl);
@@ -130,5 +137,76 @@ describe("保存源后自动刷新", () => {
 
     expect(await within(dialog).findByRole("alert")).toBeTruthy();
     expect(api.refreshes()).toHaveLength(0);
+  });
+});
+
+describe("保存源的请求预算", () => {
+  it("一次保存只发 PUT /api/sources 与 POST /api/refresh，不再回拉 state 和 dashboard", async () => {
+    const api = stubApi();
+    await saveSourceA();
+    await waitFor(() => expect(api.refreshes()).toHaveLength(1));
+
+    const saveIndex = api.calls.findIndex(
+      (call) => call.method === "PUT" && call.path === "/api/sources"
+    );
+    expect(saveIndex).toBeGreaterThanOrEqual(0);
+    expect(api.calls.slice(saveIndex)).toEqual([
+      { method: "PUT", path: "/api/sources" },
+      { method: "POST", path: "/api/refresh" },
+    ]);
+    // 初始进入只拉一次 /api/state；保存后不再有任何 /api/dashboard
+    expect(api.calls.filter((call) => call.path === "/api/state")).toHaveLength(1);
+    expect(api.calls.filter((call) => call.path === "/api/dashboard")).toHaveLength(0);
+  });
+});
+
+describe("刷新失败的 Promise 处理", () => {
+  it("handleRefresh 内部 catch 并提示，不把拒绝漏给全局", async () => {
+    const api = stubApi({ refreshStatus: 500 });
+    render(
+      <>
+        <App />
+        <Toaster />
+      </>
+    );
+    await screen.findByText("示例源 A");
+
+    fireEvent.click(screen.getByLabelText("立即刷新"));
+
+    await waitFor(() => expect(api.refreshes()).toHaveLength(1));
+    expect((await screen.findAllByText("刷新失败")).length).toBeGreaterThan(0);
+  });
+});
+
+describe("无障碍基线", () => {
+  it("提供跳到主内容的 skip link，并把主区域标成可聚焦目标", async () => {
+    stubApi();
+    render(<App />);
+    await screen.findByText("示例源 A");
+
+    const link = screen.getByRole("link", { name: "跳到主内容" });
+    expect(link.getAttribute("href")).toBe("#main-content");
+    const main = document.querySelector("main");
+    expect(main?.id).toBe("main-content");
+    expect(main?.getAttribute("tabindex")).toBe("-1");
+
+    // hash 路由里不能真改 #：点击后焦点落在 main，地址栏仍是当前页
+    fireEvent.click(link);
+    expect(document.activeElement).toBe(main);
+    expect(window.location.hash).toBe("#/sources");
+  });
+
+  it("桌面导航支持 roving tabIndex 与左右方向键切换", async () => {
+    stubApi();
+    render(<App />);
+    await screen.findByText("示例源 A");
+
+    const nav = screen.getByRole("tablist", { name: "主导航" });
+    const active = within(nav).getByRole("tab", { name: /源管理/ });
+    expect(active.getAttribute("tabindex")).toBe("0");
+    expect(within(nav).getByRole("tab", { name: /仪表板/ }).getAttribute("tabindex")).toBe("-1");
+
+    fireEvent.keyDown(active, { key: "ArrowRight" });
+    await waitFor(() => expect(window.location.hash).toBe("#/subscriptions"));
   });
 });

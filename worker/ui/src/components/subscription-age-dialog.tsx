@@ -59,7 +59,7 @@ export function SubscriptionAgeDialog({
 
   return (
     <Dialog open={subscription !== null} onOpenChange={(next) => (next ? undefined : onClose())}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="sm:max-w-md" aria-describedby={undefined}>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Icon icon={KeyRound} size="md" className="text-fg-60" />
