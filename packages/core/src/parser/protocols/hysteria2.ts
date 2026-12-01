@@ -139,7 +139,13 @@ export function parseHysteria2(uri: string): Hysteria2Node {
     params.get("obfs-password") || params.get("obfs_password") || params.get("obfsPassword") || undefined;
   const portsFromQuery = ports;
   const alpnRaw = (params.get("alpn") || "").trim();
-  const fingerprint = (params.get("fp") || params.get("fingerprint") || params.get("pinSHA256") || "").trim();
+  // 证书指纹优先：`fp` 是 uTLS 客户端指纹，排在前面会把证书 pin 顶掉（两者语义不同）
+  const fingerprint = (
+    params.get("pinSHA256") ||
+    params.get("fingerprint") ||
+    params.get("fp") ||
+    ""
+  ).trim();
   const hopInterval = parseHopIntervalParam(params, ["hop-interval", "hop_interval", "hopInterval"]);
   const mldsa65Seed =
     params.get("mldsa65-seed") || params.get("mldsa65_seed") || params.get("mldsa65Seed") || undefined;

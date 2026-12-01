@@ -501,8 +501,40 @@ describe("传输层与插件的分支", () => {
     const query = queryOf(link);
     expect(query.get("obfs")).toBe("salamander");
     expect(query.get("obfs-password")).toBe("demo-obfs");
-    expect(query.get("ports")).toBe("20000-30000");
+    expect(query.get("mport")).toBe("20000-30000");
+    expect(query.get("ports")).toBeNull();
     expect(query.get("hop-interval")).toBe("30");
+  });
+
+  it("hysteria2 的证书指纹写 pinSHA256，只认合法 sha256", () => {
+    const pin = "ab".repeat(32);
+    const roundTrip = expectRoundTrip(
+      `hysteria2://demo-hy2@192.0.2.53:443?pinSHA256=${pin}#${encodeURIComponent("演示 HY2-PIN")}`
+    );
+    expect(queryOf(roundTrip).get("pinSHA256")).toBe(pin);
+
+    // 带前缀、带冒号的大写写法归一成紧凑小写十六进制
+    const normalized = buildNodeShareLink({
+      type: "hysteria2",
+      name: "演示 HY2-PIN-COLON",
+      server: "192.0.2.54",
+      port: 443,
+      password: "demo-password",
+      fingerprint: `SHA256=${(pin.toUpperCase().match(/.{2}/gu) ?? []).join(":")}`,
+    }) as string;
+    expect(queryOf(normalized).get("pinSHA256")).toBe(pin);
+
+    // uTLS 别名（chrome）不是证书 pin：写进 fp，不能写进证书指纹
+    const alias = buildNodeShareLink({
+      type: "hysteria2",
+      name: "演示 HY2-FP",
+      server: "192.0.2.55",
+      port: 443,
+      password: "demo-password",
+      fingerprint: "chrome",
+    }) as string;
+    expect(queryOf(alias).has("pinSHA256")).toBe(false);
+    expect(queryOf(alias).get("fp")).toBe("chrome");
   });
 
   it("tuic 的 token 形态不拼 uuid 与口令", () => {
