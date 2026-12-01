@@ -82,7 +82,7 @@ describe("router auth", () => {
     const response = await route(apiRequest("/api/state"), h.env, h.deps);
     expect(response.status).toBe(200);
     const body = (await response.json()) as Record<string, unknown>;
-    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.9.3" });
+    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.9.5" });
     expect(body.configIsDefault).toBe(true);
     expect(body.status).toBeNull();
     expect(response.headers.get("cache-control")).toBe("no-store");
@@ -1133,6 +1133,47 @@ describe("router share-link (b64) output", () => {
     );
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toContain("text/yaml");
+  });
+
+  it("serves v2rayN inner links that keep hop-interval and bandwidth", async () => {
+    const h = createHarness();
+    await h.store.saveSources([
+      {
+        name: "m",
+        kind: "manual",
+        manualText:
+          "hysteria2://demo-password@192.0.2.53:8443?sni=hy2.example.com&mport=50000-51000&hop-interval=30&up=50&down=200#HY2",
+      },
+    ]);
+    const { token } = await h.store.createSubscription({ name: "innerprofile", sourceIds: [] });
+
+    const response = await route(
+      new Request(`https://worker.example.com/sub/${token}?format=v2rayn`),
+      h.env,
+      h.deps
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("text/plain;charset=utf-8");
+    expect(response.headers.get("content-disposition")).toContain(".txt");
+
+    const lines = atob(await response.text()).split("\n");
+    expect(lines).toHaveLength(1);
+    expect(lines[0].startsWith("v2rayn://hysteria2/")).toBe(true);
+
+    // v2rayN 的 Hysteria2Fmt 不读 up/down/hop-interval，只有内部格式能把它们带进客户端
+    const payload = lines[0].slice("v2rayn://hysteria2/".length);
+    const json = JSON.parse(
+      Buffer.from(payload.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8")
+    ) as Record<string, unknown>;
+    expect(json).toMatchObject({
+      ConfigType: 7,
+      ConfigVersion: 4,
+      Address: "192.0.2.53",
+      Port: 8443,
+      Password: "demo-password",
+      Sni: "hy2.example.com",
+      ProtoExtraObj: { Ports: "50000-51000", HopInterval: "30", UpMbps: 50, DownMbps: 200 },
+    });
   });
 });
 

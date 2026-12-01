@@ -632,11 +632,19 @@ function matchesETag(ifNoneMatch: string | null, etag: string): boolean {
   });
 }
 
-type SubscriptionFormat = "yaml" | "age" | "age-armor" | "b64";
+type SubscriptionFormat = "yaml" | "age" | "age-armor" | "b64" | "v2rayn";
 
-/** `?format=` 只认这三个非默认取值；其余值（含乱填）一律按默认 YAML 处理 */
+/**
+ * `?format=` 只认这四个非默认取值；其余值（含乱填）一律按默认 YAML 处理。
+ *
+ * - `b64`：一行一个标准分享链接，整体 Base64；
+ * - `v2rayn`：同上，但能无损表达的节点写成 v2rayN 内部链接（`v2rayn://`），
+ *   保留端口跳跃间隔、上下行带宽等标准链接装不下的字段。
+ */
 function parseSubscriptionFormat(value: string | null): SubscriptionFormat {
-  return value === "age" || value === "age-armor" || value === "b64" ? value : "yaml";
+  return value === "age" || value === "age-armor" || value === "b64" || value === "v2rayn"
+    ? value
+    : "yaml";
 }
 
 type SubscriptionEntry = {
@@ -742,7 +750,11 @@ async function handleSubscription(request: Request, entry: SubscriptionEntry): P
   }
 
   if (entry.format === "b64") {
-    return buildShareLinksSubscriptionResponse(result, isHead);
+    return buildShareLinksSubscriptionResponse(result, result.cache.shareLinks ?? "", isHead);
+  }
+
+  if (entry.format === "v2rayn") {
+    return buildShareLinksSubscriptionResponse(result, result.cache.v2raynLinks ?? "", isHead);
   }
 
   const etag = await buildCacheETag(result.cache);
@@ -798,7 +810,11 @@ async function buildAgeSubscriptionResponse(
 }
 
 /**
- * 分享链接订阅（`?format=b64`）：整段 Base64，解码后一行一个节点链接。
+ * 只认分享链接的客户端订阅正文（`?format=b64` 与 `?format=v2rayn` 共用）。
+ *
+ * - `b64`：一行一个标准分享链接（`ss://` / `vmess://` / `hysteria2://` …）；
+ * - `v2rayn`：能无损表达的节点写成 v2rayN 内部链接（`v2rayn://`），其余回落标准链接，
+ *   这样端口跳跃间隔、上下行带宽、证书这些标准链接里没有的字段也能带过去。
  *
  * 给只认分享链接的客户端用（v2rayN / v2rayNG / Shadowrocket）：它们按 `ss://`
  * `vmess://` 这类前缀分派解析器，喂 Clash YAML 会「导入成功但节点列表为空」。
@@ -806,9 +822,9 @@ async function buildAgeSubscriptionResponse(
  */
 function buildShareLinksSubscriptionResponse(
   result: Extract<GetOrGenerateResult, { kind: "ok" }>,
+  body: string,
   isHead: boolean
 ): Response {
-  const body = result.cache.shareLinks ?? "";
   // 一个节点都序列化不了（wireguard / 无源订阅的占位节点）：与 no-nodes 一样回 503，
   // 让客户端继续用旧配置，而不是拿一份空订阅把节点列表清空。
   if (!body) return textResponse("No nodes available", 503, { "Retry-After": "600" }, isHead);
