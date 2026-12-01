@@ -26,6 +26,9 @@ const CREDENTIAL_KEY_PATTERN = CREDENTIAL_KEYWORDS.join("|");
 /** scheme://<userinfo>@ → scheme://***@ */
 const URL_USERINFO_PATTERN = /^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^@/?#]*@/;
 
+/** v2rayn://<协议>/<base64(ProfileItemDto)> → v2rayn://<协议>/***：载荷就是整份配置，含密码 */
+const V2RAYN_SHARE_PATTERN = /^(v2rayn:\/\/[^/?#\s]*\/)[^\s]+/i;
+
 /** password=xxx / obfs-password=xxx / uuid=xxx → key=***，值截到 , 或 ; 或空白为止 */
 const KEY_VALUE_PATTERN = new RegExp(
   `([A-Za-z0-9_-]*(?:${CREDENTIAL_KEY_PATTERN})[A-Za-z0-9_-]*)\\s*=\\s*[^,;\\s]+`,
@@ -34,6 +37,7 @@ const KEY_VALUE_PATTERN = new RegExp(
 
 export function redactSegmentCredentials(segment: string): string {
   if (!segment) return segment;
-  const withoutUserinfo = segment.replace(URL_USERINFO_PATTERN, "$1***@");
+  const withoutSharePayload = segment.replace(V2RAYN_SHARE_PATTERN, "$1***");
+  const withoutUserinfo = withoutSharePayload.replace(URL_USERINFO_PATTERN, "$1***@");
   return withoutUserinfo.replace(KEY_VALUE_PATTERN, "$1=***");
 }
