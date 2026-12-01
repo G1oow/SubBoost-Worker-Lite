@@ -383,15 +383,16 @@ function buildTrojanLink(node: Record<string, unknown>, name: string): string {
 // ---------------------------------------------------------------------------
 
 /**
- * 端口跳跃与证书指纹的写法（改之前先看）：
+ * 端口跳跃与指纹的写法（改之前先看）：
  *
  * - 端口跳跃：官方 URI 规范把多端口写在 authority 的端口段（`host:443,20000-30000`），
  *   但 v2rayN 的 `Utils.TryUri` 解析不了带逗号的端口，会把整条节点丢掉。v2rayN / v2rayNG
  *   读的是 `mport` 查询参数（`Hysteria2Fmt.ResolveHy2UriQuery`），所以这里写 `mport`；
  *   本仓库自己的解析器同样认 `mport`（`ports` 只是 mihomo YAML 的键名，URI 里没人读）。
- * - 证书指纹：`pinSHA256` 是官方规范与 v2rayN `Hysteria2Fmt` 都在读的键。只有合法的
- *   sha256（64 位十六进制）才写；`fp` 那种 uTLS 别名（chrome 等）当 pin 写出去会让客户端
- *   拿它去比对证书，直接连不上，宁可丢字段。
+ * - 证书指纹：`pinSHA256` 是官方规范与 v2rayN `Hysteria2Fmt` 都在读的键，只写合法的
+ *   sha256（64 位十六进制）。
+ * - uTLS 客户端指纹（chrome 这类别名）走 `fp`，v2rayN 读进 `Fingerprint`；两者语义不同，
+ *   不能互换：把别名写进 `pinSHA256` 会让客户端拿它比对证书，直接连不上。
  */
 function buildHysteria2Link(node: Record<string, unknown>, name: string): string {
   const secret = readString(node["password"]);
@@ -401,7 +402,7 @@ function buildHysteria2Link(node: Record<string, unknown>, name: string): string
     throw new Error("Hysteria2 节点缺少 password / server / port");
   }
 
-  const certPin = normalizeCertificateFingerprint(node.fingerprint) ?? "";
+  const certPin = normalizeCertificateFingerprint(node.fingerprint);
   const query = buildQuery([
     ["sni", readString(node.sni)],
     ["alpn", joinList(node.alpn)],
@@ -411,7 +412,8 @@ function buildHysteria2Link(node: Record<string, unknown>, name: string): string
     ["down", readString(node.down)],
     ["mport", readString(node.ports)],
     ["hop-interval", readString(node["hop-interval"])],
-    ["pinSHA256", certPin],
+    ["pinSHA256", certPin ?? ""],
+    ["fp", certPin ? "" : readString(node.fingerprint)],
     ["insecure", node["skip-cert-verify"] === true ? "1" : ""],
   ]);
 

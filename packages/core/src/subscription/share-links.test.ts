@@ -524,7 +524,7 @@ describe("传输层与插件的分支", () => {
     }) as string;
     expect(queryOf(normalized).get("pinSHA256")).toBe(pin);
 
-    // uTLS 别名（fp=chrome）不是证书 pin，写出去会让客户端拿它比对证书
+    // uTLS 别名（chrome）不是证书 pin：写进 fp，不能写进证书指纹
     const alias = buildNodeShareLink({
       type: "hysteria2",
       name: "演示 HY2-FP",
@@ -534,6 +534,7 @@ describe("传输层与插件的分支", () => {
       fingerprint: "chrome",
     }) as string;
     expect(queryOf(alias).has("pinSHA256")).toBe(false);
+    expect(queryOf(alias).get("fp")).toBe("chrome");
   });
 
   it("tuic 的 token 形态不拼 uuid 与口令", () => {
