@@ -37,35 +37,22 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
-    version: "1.10.1",
+    version: "1.9.5",
     date: "2026-12-01",
-    title: "分享弹窗把 v2rayN 内部格式排在前面",
-    sections: [
-      {
-        label: "变更",
-        items: [
-          "订阅「分享」弹窗里把「v2rayN 内部格式订阅链接」挪到「Base64 订阅链接」上方，v2rayN 的导入步骤（更新全部订阅）也跟着挪过去。",
-          "「Base64 订阅链接」不再标注「V2rayN 使用」，改为说明它是给只认标准分享链接的客户端（v2rayNG / Shadowrocket 等）用的。",
-        ],
-      },
-    ],
-  },
-  {
-    version: "1.10.0",
-    date: "2026-12-01",
-    title: "v2rayN 内部格式订阅：端口跳跃间隔与上下行带宽不再丢",
+    title: "订阅支持 v2rayN 内部格式，端口跳跃间隔与上下行带宽不再丢",
     sections: [
       {
         label: "新增",
         items: [
-          "订阅新增 `?format=v2rayn` 输出：Hysteria2 节点写成 v2rayN 内部分享链接（`v2rayn://`），端口跳跃间隔、上下行带宽、证书指纹这些 `hysteria2://` 规范里没有字段的配置也能一起导入；其它协议仍用标准分享链接，两种形态可以混排（v2rayN 支持）。",
-          "管理端「一键导入 / 分享」里多了一个「v2rayN 内部格式订阅链接」复制入口。",
+          "订阅新增 `?format=v2rayn` 输出：Hysteria2 节点写成 v2rayN 内部分享链接（`v2rayn://`），端口跳跃、端口跳跃间隔、上下行带宽、证书指纹、obfs 密码一起带过去；其它协议仍用标准分享链接，两种形态可混排（v2rayN 与较新版本 v2rayNG 都支持）。",
+          "管理端「分享」弹窗新增「v2rayN 内部格式订阅链接」复制入口，并排在最上面；v2rayN 的导入步骤说明（「订阅分组 → 更新全部订阅」）也放在这一行。",
         ],
       },
       {
         label: "变更",
         items: [
-          "`?format=b64` 保持原样：它输出标准分享链接，任何客户端都能读；但端口跳跃间隔与上下行带宽在标准链接里无处可写，v2rayN 导入后那两项仍是空的，需要它们请改用 `?format=v2rayn`（v2rayNG / Shadowrocket 不认内部格式，仍用 `b64`）。",
+          "「Base64 订阅链接」不再标注「V2rayN 使用」，改为说明它面向只认标准分享链接的客户端（v2rayNG / Shadowrocket 等）；`?format=b64` 输出本身没变。",
+          "端口跳跃间隔与上下行带宽在 `hysteria2://` 标准链接里无处可写，需要它们的 v2rayN 用户请用 `?format=v2rayn`。",
         ],
       },
     ],
