@@ -177,6 +177,12 @@ export type CacheRecord = {
    */
   shareLinks?: string;
   /**
+   * v2rayN 内部格式订阅正文（`?format=v2rayn`）：一行一个链接，能无损表达的节点写成
+   * `v2rayn://`（带端口跳跃间隔、上下行带宽等），其余回落标准分享链接，整体 Base64。
+   * 与 `shareLinks` 一样随 YAML 一起生成，空串表示没有可输出的节点。
+   */
+  v2raynLinks?: string;
+  /**
    * YAML 内容的 sha256 摘要（hex）。订阅响应的 ETag 由它派生：
    * 只有内容真的变了 ETag 才变，「节点数与字节长度恰好相同」的不同内容也不会被误判成未更新。
    * 升级前写入的旧记录没有这个字段，读取侧按需补算。

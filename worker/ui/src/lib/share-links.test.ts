@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { appendQueryParam, buildAgeLinks, buildImportLinks, buildShareLinkUrl } from "./share-links";
+import {
+  appendQueryParam,
+  buildAgeLinks,
+  buildImportLinks,
+  buildShareLinkUrl,
+  buildV2rayNInnerUrl,
+} from "./share-links";
 
 const LINK = "https://worker.example.com/sub/abcDEF123";
 
@@ -85,5 +91,12 @@ describe("buildShareLinkUrl", () => {
   it("指向 B64 输出，原链接的查询串与 fragment 都不动", () => {
     expect(buildShareLinkUrl(LINK)).toBe(`${LINK}?format=b64`);
     expect(buildShareLinkUrl(`${LINK}?src=qr`)).toBe(`${LINK}?src=qr&format=b64`);
+  });
+});
+
+describe("buildV2rayNInnerUrl", () => {
+  it("指向 v2rayN 内部格式输出", () => {
+    expect(buildV2rayNInnerUrl(LINK)).toBe(`${LINK}?format=v2rayn`);
+    expect(buildV2rayNInnerUrl(`${LINK}?src=qr`)).toBe(`${LINK}?src=qr&format=v2rayn`);
   });
 });

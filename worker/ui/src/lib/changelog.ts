@@ -37,6 +37,26 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.10.0",
+    date: "2026-12-01",
+    title: "v2rayN 内部格式订阅：端口跳跃间隔与上下行带宽不再丢",
+    sections: [
+      {
+        label: "新增",
+        items: [
+          "订阅新增 `?format=v2rayn` 输出：Hysteria2 节点写成 v2rayN 内部分享链接（`v2rayn://`），端口跳跃间隔、上下行带宽、证书指纹这些 `hysteria2://` 规范里没有字段的配置也能一起导入；其它协议仍用标准分享链接，两种形态可以混排（v2rayN 支持）。",
+          "管理端「一键导入 / 分享」里多了一个「v2rayN 内部格式订阅链接」复制入口。",
+        ],
+      },
+      {
+        label: "变更",
+        items: [
+          "`?format=b64` 保持原样：它输出标准分享链接，任何客户端都能读；但端口跳跃间隔与上下行带宽在标准链接里无处可写，v2rayN 导入后那两项仍是空的，需要它们请改用 `?format=v2rayn`（v2rayNG / Shadowrocket 不认内部格式，仍用 `b64`）。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.9.3",
     date: "2026-12-01",
     title: "中转 Hysteria2 节点不再丢内联证书",

@@ -54,3 +54,11 @@ export function buildAgeLinks(link: string): { binary: string; armor: string } {
 export function buildShareLinkUrl(link: string): string {
   return appendQueryParam(link, "format", "b64");
 }
+
+/**
+ * v2rayN 内部格式订阅（`?format=v2rayn`）：能无损表达的节点写成 `v2rayn://`，
+ * 端口跳跃间隔、上下行带宽这些标准分享链接里没有的字段也能带进客户端。
+ */
+export function buildV2rayNInnerUrl(link: string): string {
+  return appendQueryParam(link, "format", "v2rayn");
+}

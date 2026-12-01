@@ -6,7 +6,7 @@ import { InlineNote } from "@subboost/ui/components/ui/inline-note";
 import { useToast } from "@subboost/ui/components/ui/toaster";
 import { copyTextToClipboard } from "@subboost/ui/lib/clipboard";
 import { AGE_ENCRYPTION_DOC_URL } from "../lib/docs-links";
-import { buildAgeLinks, buildImportLinks, buildShareLinkUrl } from "../lib/share-links";
+import { buildAgeLinks, buildImportLinks, buildShareLinkUrl, buildV2rayNInnerUrl } from "../lib/share-links";
 import type { AgeCapabilities } from "../lib/types";
 
 /**
@@ -47,7 +47,17 @@ export function ImportLinksSection({
       <p className="text-2xs leading-relaxed text-fg-45">
         微信 / QQ 等应用内浏览器会拦截自定义 scheme，拉不起来时改用「复制链接」。
       </p>
-      <ShareLinkCopyRow link={link} />
+      <ShareLinkCopyRow
+        link={link}
+        label="Base64 订阅链接（V2rayN 使用）"
+        description="复制后粘到 v2rayN 的「从剪贴板导入分享链接」只是登记订阅，还要点「订阅分组 → 更新全部订阅」才会拉出节点。"
+      />
+      <ShareLinkCopyRow
+        link={link}
+        format="v2rayn"
+        label="v2rayN 内部格式订阅链接"
+        description="字段更全：端口跳跃间隔、上下行带宽、证书指纹这些标准链接装不下的配置也会一起导入（仅 v2rayN 认这个格式）。"
+      />
     </div>
   );
 }
@@ -135,8 +145,21 @@ export function AgeSetupHint() {
 /**
  * 只认分享链接的客户端（v2rayN / v2rayNG 等）必须拿 B64 输出：
  * 它们按 `ss://` / `vmess://` 前缀分派解析器，Clash YAML 会被当成无效订阅。
+ *
+ * `format="v2rayn"` 是同一个正文的加强版：能无损表达的节点写成 v2rayN 内部链接
+ * （`v2rayn://`），端口跳跃间隔、上下行带宽这些标准分享链接装不下的字段也能带过去。
  */
-function ShareLinkCopyRow({ link }: { link: string }) {
+function ShareLinkCopyRow({
+  link,
+  label,
+  description,
+  format = "b64",
+}: {
+  link: string;
+  label: string;
+  description: string;
+  format?: "b64" | "v2rayn";
+}) {
   const { toast } = useToast();
   const [copied, setCopied] = React.useState(false);
 
@@ -147,12 +170,13 @@ function ShareLinkCopyRow({ link }: { link: string }) {
   }, [copied]);
 
   const handleCopy = async () => {
-    const ok = await copyTextToClipboard(buildShareLinkUrl(link));
+    const target = format === "v2rayn" ? buildV2rayNInnerUrl(link) : buildShareLinkUrl(link);
+    const ok = await copyTextToClipboard(target);
     if (!ok) {
       toast({
         variant: "warning",
         title: "复制失败",
-        description: "请手动在订阅链接后加上 ?format=b64。",
+        description: `请手动在订阅链接后加上 ?format=${format}。`,
       });
       return;
     }
@@ -162,10 +186,8 @@ function ShareLinkCopyRow({ link }: { link: string }) {
   return (
     <div className="flex items-center justify-between gap-2 rounded-xl border border-ink/10 bg-ink/5 px-3 py-2">
       <div className="min-w-0 space-y-0.5">
-        <p className="text-xs font-medium text-fg-70">Base64 订阅链接（V2rayN使用）</p>
-        <p className="text-2xs leading-relaxed text-fg-45">
-          复制后粘到 v2rayN 的「从剪贴板导入分享链接」只是登记订阅，还要点「订阅分组 → 更新全部订阅」才会拉出节点。
-        </p>
+        <p className="text-xs font-medium text-fg-70">{label}</p>
+        <p className="text-2xs leading-relaxed text-fg-45">{description}</p>
       </div>
       <Button type="button" variant="secondary" size="sm" onClick={handleCopy} className="shrink-0">
         {copied ? (
