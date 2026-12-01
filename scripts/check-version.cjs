@@ -38,14 +38,25 @@ const PACKAGE_FILES = [
 const TEXT_TARGETS = [
   {
     file: "README.md",
-    // 徽章形如 badge/version-0.1.0-green.svg，版本后面紧跟 -green
-    pattern: /(badge\/version-)(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)(?=-)/g,
+    // 徽章形如 badge/version-0.1.0-green.svg，版本后面紧跟 -green。
+    // 字符类必须包含 `-`，否则 1.2.3-beta-1 会被截成 1.2.3-beta。
+    pattern: /(badge\/version-)(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?=-)/g,
     label: "README 徽章",
   },
   {
     file: "README.md",
     pattern: /(alt="Version )(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/g,
     label: "README 徽章 alt",
+  },
+  {
+    file: "README.en.md",
+    pattern: /(badge\/version-)(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?=-)/g,
+    label: "README.en 徽章",
+  },
+  {
+    file: "README.en.md",
+    pattern: /(alt="Version )(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/g,
+    label: "README.en 徽章 alt",
   },
 ];
 
@@ -54,14 +65,17 @@ const TEST_FILES = [
   {
     file: "worker/src/router.test.ts",
     pattern: /(version: ")(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(")/g,
+    label: "router.test.ts 版本断言",
   },
   {
     file: "worker/ui/src/components/render.test.ts",
     pattern: /(version: ")(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(")/g,
+    label: "render.test.ts 版本断言",
   },
   {
     file: "worker/ui/src/components/render.test.ts",
     pattern: /(toContain\("v)(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)("\))/g,
+    label: "render.test.ts 版本文案断言",
   },
 ];
 
@@ -79,7 +93,7 @@ function collectVersions(root) {
   for (const relPath of PACKAGE_FILES) {
     findings.push({ file: relPath, label: "package.json", version: readJson(root, relPath).version });
   }
-  for (const target of TEXT_TARGETS) {
+  for (const target of [...TEXT_TARGETS, ...TEST_FILES]) {
     const text = readText(root, target.file);
     for (const match of text.matchAll(target.pattern)) {
       findings.push({ file: target.file, label: target.label, version: match[2] });

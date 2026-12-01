@@ -45,7 +45,13 @@ function write(root: string, relPath: string, content: string) {
  * 但内容完全受控。这样能构造「各位置不一致」这类真实仓库永远不会进入的状态，
  * 而不会碰到仓库里的真文件。
  */
-function makeWorkspace(versions: { root: string; worker?: string; readme?: string; test?: string }) {
+function makeWorkspace(versions: {
+  root: string;
+  worker?: string;
+  readme?: string;
+  readmeEn?: string;
+  test?: string;
+}) {
   const root = mkdtempSync(join(tmpdir(), "subboost-version-"));
   roots.push(root);
 
@@ -64,6 +70,13 @@ function makeWorkspace(versions: { root: string; worker?: string; readme?: strin
       ``,
       `关于版本 ${readmeVersion} 的说明段落不受影响。`,
     ].join("\n")
+  );
+
+  const readmeEnVersion = versions.readmeEn ?? versions.root;
+  write(
+    root,
+    "README.en.md",
+    `<img src="https://img.shields.io/badge/version-${readmeEnVersion}-F59E0B?style=flat-square" alt="Version ${readmeEnVersion}">`
   );
 
   const testVersion = versions.test ?? versions.root;
@@ -101,16 +114,20 @@ describe("SEMVER", () => {
 });
 
 describe("collectVersions", () => {
-  it("reads every package.json plus both README badge literals", () => {
+  it("reads every package.json, README badge literal and hardcoded test version", () => {
     const root = makeWorkspace({ root: "1.2.3" });
     const findings = version.collectVersions(root);
 
-    // 5 个 package.json + 徽章 src + 徽章 alt
-    expect(findings).toHaveLength(version.PACKAGE_FILES.length + version.TEXT_TARGETS.length);
+    // 5 个 package.json + 4 条徽章（README.md / README.en.md 各 src 与 alt）+ 3 处测试字面量
+    expect(findings).toHaveLength(
+      version.PACKAGE_FILES.length + version.TEXT_TARGETS.length + version.TEST_FILES.length
+    );
     expect(findings.every((item) => item.version === "1.2.3")).toBe(true);
-    // 徽章两条各自有 label，用于区分报错位置
+    // 每条徽章各有 label，用于区分报错位置
     expect(findings.map((item) => item.label)).toContain("README 徽章");
     expect(findings.map((item) => item.label)).toContain("README 徽章 alt");
+    expect(findings.map((item) => item.label)).toContain("README.en 徽章");
+    expect(findings.map((item) => item.label)).toContain("README.en 徽章 alt");
   });
 
   it("ignores prose that merely mentions the version", () => {
@@ -118,6 +135,15 @@ describe("collectVersions", () => {
     const findings = version.collectVersions(root);
     // 「关于版本 1.2.3 的说明段落」不该被当成一个待同步位置
     expect(findings.filter((item) => item.file === "README.md")).toHaveLength(2);
+  });
+
+  it("matches prerelease versions containing a hyphen in README badges", () => {
+    // 旧正则的字符类漏了 `-`，会把 1.2.3-beta-1 截成 1.2.3-beta 并误报漂移
+    const root = makeWorkspace({ root: "1.2.3-beta-1" });
+    const findings = version.collectVersions(root);
+
+    expect(findings.every((item) => item.version === "1.2.3-beta-1")).toBe(true);
+    expect(version.check(root).code).toBe(0);
   });
 });
 
@@ -141,6 +167,26 @@ describe("check", () => {
     const files = result.mismatched.map((item) => item.file);
     expect(files).toContain("worker/package.json");
     expect(files).toContain("README.md");
+  });
+
+  it("reports README.en.md drift against the root version", () => {
+    const root = makeWorkspace({ root: "1.2.3", readmeEn: "0.14.1" });
+    const result = version.check(root);
+
+    expect(result.code).toBe(1);
+    expect(result.reason).toBe("mismatch");
+    // 徽章 src 与 alt 两处都指向旧版本，都要报出来
+    expect(result.mismatched.filter((item) => item.file === "README.en.md")).toHaveLength(2);
+  });
+
+  it("reports hardcoded version drift in test files", () => {
+    const root = makeWorkspace({ root: "1.2.3", test: "1.2.2" });
+    const result = version.check(root);
+
+    expect(result.code).toBe(1);
+    const files = result.mismatched.map((item) => item.file);
+    expect(files).toContain("worker/src/router.test.ts");
+    expect(files).toContain("worker/ui/src/components/render.test.ts");
   });
 
   it("rejects an invalid root version before comparing anything", () => {
@@ -171,6 +217,9 @@ describe("setVersion", () => {
     const readme = readFileSync(join(root, "README.md"), "utf8");
     expect(readme).toContain("version-2.0.0-green.svg");
     expect(readme).toContain('alt="Version 2.0.0"');
+    const readmeEn = readFileSync(join(root, "README.en.md"), "utf8");
+    expect(readmeEn).toContain("version-2.0.0-F59E0B");
+    expect(readmeEn).toContain('alt="Version 2.0.0"');
     // 正文散文里出现的版本号不属于同步目标：正则只匹配徽章结构，
     // 否则会把文档里「关于 1.0.0 的故事」这类叙述一起改掉
     expect(readme).toContain("关于版本 1.0.0 的说明段落不受影响。");
@@ -277,6 +326,58 @@ describe("report", () => {
     // 打印临时绝对路径既噪音大又可能泄露本机目录结构
     expect(printed).not.toContain(root);
   });
+
+  it("prints the invalid root version error and returns the exit code", () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const code = version.report({
+      code: 1,
+      reason: "invalid-root-version",
+      rootVersion: "not-a-version",
+      findings: [],
+      mismatched: [],
+    });
+
+    expect(code).toBe(1);
+    expect(String(errorSpy.mock.calls[0]?.[0])).toContain("不是合法 semver");
+  });
+
+  it("prints the invalid target version error and returns the exit code", () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const code = version.report({
+      code: 1,
+      reason: "invalid-version",
+      nextVersion: "1.0",
+      changed: [],
+    });
+
+    expect(code).toBe(1);
+    expect(String(errorSpy.mock.calls[0]?.[0])).toContain("不是合法 semver");
+  });
+
+  it("prints the already-synced message when nothing needs changing", () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const root = makeWorkspace({ root: "3.1.4" });
+
+    const code = version.report(version.setVersion("3.1.4", false, root), { root });
+
+    expect(code).toBe(0);
+    const printed = logSpy.mock.calls.map((call) => String(call[0])).join("\n");
+    expect(printed).toContain("全部位置已经是 3.1.4");
+  });
+
+  it("prints the skipped note for a package.json that cannot be rewritten", () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const root = makeWorkspace({ root: "1.0.0" });
+    write(root, "packages/ui/package.json", JSON.stringify({ name: "ui", version: 1 }, null, 2));
+
+    const code = version.report(version.setVersion("2.0.0", true, root), { root, dryRun: true });
+
+    expect(code).toBe(0);
+    const printed = logSpy.mock.calls.map((call) => String(call[0])).join("\n");
+    expect(printed).toContain("（未找到 version 字段）");
+  });
 });
 
 describe("main", () => {
@@ -308,6 +409,35 @@ describe("main", () => {
     const root = makeWorkspace({ root: "1.0.0" });
 
     expect(version.main(["--set"], root)).toBe(1);
+    expect(String(errorSpy.mock.calls[0]?.[0])).toContain("用法");
+  });
+});
+
+describe("CLI entry guard", () => {
+  it("runs main and exits with its code when loaded as the main module", () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const exitSpy = vi.spyOn(process, "exit").mockImplementation(((code?: number) => code) as never);
+    const scriptPath = requireCjs.resolve("../../../scripts/check-version.cjs");
+    const nodeModule = requireCjs("node:module") as {
+      _load: (request: string, parent: unknown, isMain: boolean) => unknown;
+    };
+    const originalArgv = process.argv;
+    const originalMainModule = process.mainModule;
+
+    // isMain=true 复现 `node scripts/check-version.cjs` 的入口路径：
+    // Module._load 会把 process.mainModule 指向该模块，require.main === module 才成立。
+    // 用 `--set` 缺值走不读文件的用法分支，避免入口测试依赖真实仓库的版本状态。
+    delete requireCjs.cache[scriptPath];
+    process.argv = [originalArgv[0] ?? "node", scriptPath, "--set"];
+    try {
+      nodeModule._load(scriptPath, null, true);
+    } finally {
+      process.argv = originalArgv;
+      process.mainModule = originalMainModule;
+      delete requireCjs.cache[scriptPath];
+    }
+
+    expect(exitSpy).toHaveBeenCalledWith(1);
     expect(String(errorSpy.mock.calls[0]?.[0])).toContain("用法");
   });
 });

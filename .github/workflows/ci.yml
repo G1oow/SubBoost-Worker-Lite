@@ -6,17 +6,35 @@ on:
   push:
     branches:
       - main
-      - "ryan/**"
+      - dev
+
+# 同一分支的新提交取消旧任务，避免排队浪费 CI 额度
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
         with:
           node-version: "24.22.1"
+          cache: npm
       - run: npm ci
+      - run: npm audit --omit=dev --audit-level=high
+      - run: node scripts/build-ip-country-data.cjs --check
       - run: npm run lint
       - run: npm run worker:typecheck
       - run: npm run test:coverage
+      - run: npm run worker:build
+      - name: 断言构建产物
+        run: |
+          test -f worker/dist/index.html
+          test -d worker/dist/assets
+          if [ -z "$(find worker/dist/assets -type f -print -quit)" ]; then
+            echo "::error::worker/dist/assets 为空，构建产物不完整"
+            exit 1
+          fi

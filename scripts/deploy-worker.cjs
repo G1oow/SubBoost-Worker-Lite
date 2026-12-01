@@ -16,7 +16,8 @@
  *   SUBBOOST_KV_ID          直接指定 KV namespace id，跳过查找与创建
  *
  * 参数：
- *   --dry-run               只校验配置与绑定，不上传任何内容
+ *   --dry-run               只校验配置与绑定；不部署、不上传 Secret，也不创建或查询 KV namespace
+ *                           （未指定 SUBBOOST_KV_ID 且配置里没有真实 id 时用占位 id 校验配置）
  */
 const { execFileSync } = require("node:child_process");
 const { existsSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
@@ -52,6 +53,8 @@ function resolveWranglerBin() {
 }
 
 let wranglerBin = "";
+/** wrangler 报错截断长度：足够定位原因，又不会刷屏 */
+const MAX_ERROR_CHARS = 4000;
 
 function runWrangler(args, options = {}) {
   return execFileSync(process.execPath, [wranglerBin, ...args], {
@@ -59,13 +62,18 @@ function runWrangler(args, options = {}) {
     encoding: "utf8",
     stdio: ["pipe", "pipe", "pipe"],
     env: process.env,
+    // wrangler 的 kv list / deploy 输出可能很大，默认 1MB 会抛 ENOBUFS 掩盖真实原因
+    maxBuffer: 32 * 1024 * 1024,
     ...options,
   });
 }
 
 /** 把 wrangler 的 stderr 收敛成一行可读信息 */
 function describeWranglerError(error) {
-  return (error.stderr || error.message || "").toString().trim();
+  // wrangler 的 stderr 可能带整段 JSON 或帮助文本：截断到可读长度，别把真正的错误行挤出屏幕
+  const raw = (error?.stderr || error?.message || "").toString().trim();
+  if (raw.length <= MAX_ERROR_CHARS) return raw;
+  return `${raw.slice(0, MAX_ERROR_CHARS)}\n…（已截断，完整输出见 wrangler 日志）`;
 }
 
 async function main() {
