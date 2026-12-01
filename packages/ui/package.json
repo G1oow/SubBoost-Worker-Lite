@@ -27,6 +27,6 @@
   },
   "devDependencies": {
     "react-dom": "^19.2.7",
-    "tailwindcss": "^4.3.0"
+    "tailwindcss": "^4.3.5"
   }
 }
