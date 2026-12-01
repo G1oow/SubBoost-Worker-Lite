@@ -49,14 +49,14 @@ export function ImportLinksSection({
       </p>
       <ShareLinkCopyRow
         link={link}
-        label="Base64 订阅链接（V2rayN 使用）"
-        description="复制后粘到 v2rayN 的「从剪贴板导入分享链接」只是登记订阅，还要点「订阅分组 → 更新全部订阅」才会拉出节点。"
+        format="v2rayn"
+        label="v2rayN 内部格式订阅链接"
+        description="字段更全：端口跳跃间隔、上下行带宽、证书指纹都会一起导入（仅 v2rayN 认这个格式）。粘到 v2rayN 的「从剪贴板导入分享链接」只是登记订阅，还要点「订阅分组 → 更新全部订阅」才会拉出节点。"
       />
       <ShareLinkCopyRow
         link={link}
-        format="v2rayn"
-        label="v2rayN 内部格式订阅链接"
-        description="字段更全：端口跳跃间隔、上下行带宽、证书指纹这些标准链接装不下的配置也会一起导入（仅 v2rayN 认这个格式）。"
+        label="Base64 订阅链接"
+        description="一行一个标准分享链接，v2rayNG / Shadowrocket 等只认分享链接的客户端用它；端口跳跃间隔与上下行带宽不在标准链接里。"
       />
     </div>
   );

@@ -37,6 +37,20 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.10.1",
+    date: "2026-12-01",
+    title: "分享弹窗把 v2rayN 内部格式排在前面",
+    sections: [
+      {
+        label: "变更",
+        items: [
+          "订阅「分享」弹窗里把「v2rayN 内部格式订阅链接」挪到「Base64 订阅链接」上方，v2rayN 的导入步骤（更新全部订阅）也跟着挪过去。",
+          "「Base64 订阅链接」不再标注「V2rayN 使用」，改为说明它是给只认标准分享链接的客户端（v2rayNG / Shadowrocket 等）用的。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.10.0",
     date: "2026-12-01",
     title: "v2rayN 内部格式订阅：端口跳跃间隔与上下行带宽不再丢",
