@@ -13,6 +13,7 @@ import { DemoBanner } from "./components/demo-banner";
 import { TokenGate } from "./components/token-gate";
 import { clearAdminToken, readAdminToken, writeAdminToken } from "./lib/admin-token";
 import { createApiClient } from "./lib/api-client";
+import { isAbortError, useLatestRequest } from "./lib/use-latest-request";
 import {
   DEFAULT_CONFIG_SECTION,
   formatAppHash,
@@ -84,6 +85,8 @@ export function App() {
   const [state, setState] = React.useState<AppState | null>(null);
   const [stats, setStats] = React.useState<DashboardStats | null>(null);
   const [statsLoading, setStatsLoading] = React.useState(false);
+  /** 仪表板统计的数据版本：只有会改变聚合结果的刷新成功后才递增 */
+  const [dataVersion, setDataVersion] = React.useState(0);
   const [loading, setLoading] = React.useState(false);
   const [refreshing, setRefreshing] = React.useState(false);
   /** 自动刷新是否已在跑：连续保存时不再叠一轮，避免撞上服务端的刷新锁 */
@@ -135,37 +138,51 @@ export function App() {
     [token, handleUnauthorized]
   );
 
+  const stateRequests = useLatestRequest();
+  const statsRequests = useLatestRequest();
+
   const loadState = React.useCallback(async () => {
+    const request = stateRequests.begin();
     setLoading(true);
     try {
-      const next = await client.get<AppState>("/api/state");
+      const next = await client.get<AppState>("/api/state", { signal: request.signal });
+      if (!stateRequests.isLatest(request.id)) return;
       setState(next);
     } catch (err) {
+      // 过期请求与主动取消都不该写状态，也不该弹错
+      if (!stateRequests.isLatest(request.id) || isAbortError(err)) return;
       const message = err instanceof Error ? err.message : "加载失败";
       toast({ variant: "destructive", title: "加载失败", description: message });
     } finally {
-      setLoading(false);
+      if (stateRequests.isLatest(request.id)) setLoading(false);
     }
-  }, [client, toast]);
+  }, [client, stateRequests, toast]);
 
   const loadStats = React.useCallback(async () => {
+    const request = statsRequests.begin();
     setStatsLoading(true);
     try {
-      setStats(await client.get<DashboardStats>("/api/dashboard"));
-    } catch {
-      // 仪表板允许降级：/api/state 的数据仍可渲染大部分内容
+      const next = await client.get<DashboardStats>("/api/dashboard", { signal: request.signal });
+      if (!statsRequests.isLatest(request.id)) return;
+      setStats(next);
+    } catch (err) {
+      // 仪表板允许降级：/api/state 的数据仍可渲染大部分内容；取消与过期静默
+      if (!statsRequests.isLatest(request.id) || isAbortError(err)) return;
     } finally {
-      setStatsLoading(false);
+      if (statsRequests.isLatest(request.id)) setStatsLoading(false);
     }
-  }, [client]);
+  }, [client, statsRequests]);
 
   React.useEffect(() => {
-    if (token) void loadState();
+    if (token) void loadState().catch(() => {});
   }, [token, loadState]);
 
+  const hasState = state !== null;
   React.useEffect(() => {
-    if (state) void loadStats();
-  }, [state, loadStats]);
+    // 仪表板统计只在页面激活且数据版本变化时拉：保存源等写操作不再顺带请求 /api/dashboard
+    if (!hasState || page !== "dashboard") return;
+    void loadStats().catch(() => {});
+  }, [hasState, page, dataVersion, loadStats]);
 
   /**
    * 登录后问一次「仓库上有没有更新的版本」。
@@ -210,12 +227,14 @@ export function App() {
       if (current.page === "config" && next.page !== "config" && configDirtyRef.current) {
         // 浏览器前进/后退离开生成配置：先把地址栏放回去，确认放弃后再真正离开
         window.history.replaceState(null, "", formatAppHash(current));
-        void confirmDiscardConfigChanges().then((confirmed) => {
-          if (!confirmed) return;
-          configDirtyRef.current = false;
-          window.history.replaceState(null, "", formatAppHash(next));
-          setRoute(next);
-        });
+        void confirmDiscardConfigChanges()
+          .then((confirmed) => {
+            if (!confirmed) return;
+            configDirtyRef.current = false;
+            window.history.replaceState(null, "", formatAppHash(next));
+            setRoute(next);
+          })
+          .catch(() => {});
         return;
       }
       setRoute(next);
@@ -299,6 +318,7 @@ export function App() {
   /**
    * 跑一轮刷新：抓取/解析全部启用的源，并重新生成订阅缓存。
    * `automatic` 只影响提示文案——自动刷新是保存后的收尾动作，不该读起来像用户手动点了一次。
+   * 失败在本函数内 toast：调用方多数是 fire-and-forget，不能让 Promise 拒绝漏到全局。
    */
   const handleRefresh = React.useCallback(
     async (options?: { automatic?: boolean }): Promise<void> => {
@@ -306,7 +326,18 @@ export function App() {
       try {
         const result = await client.send<StatusResponse>("POST", "/api/refresh");
         setState((current) => (current ? { ...current, status: result.status } : current));
+        // 刷新会改变仪表板的节点与告警聚合：数据版本 +1，仪表板页跟着重拉一次
+        setDataVersion((current) => current + 1);
         toast({ variant: "success", title: options?.automatic ? "已自动刷新" : "刷新完成" });
+      } catch (err) {
+        if (isAbortError(err)) return;
+        const message = err instanceof Error ? err.message : "刷新失败";
+        const inProgress = message.includes("刷新进行中");
+        toast({
+          variant: inProgress ? "warning" : "destructive",
+          title: inProgress ? "刷新进行中" : options?.automatic ? "自动刷新失败" : "刷新失败",
+          description: inProgress ? "上一轮刷新还没结束，稍后再保存一次即可补上。" : message,
+        });
       } finally {
         setRefreshing(false);
       }
@@ -316,7 +347,7 @@ export function App() {
 
   /**
    * 保存源之后自动跑一轮刷新，用户不用再回页头手动点一次。
-   * 刷新失败只提示，不影响已经成功的保存；401 由 api-client 统一退回 token 页。
+   * handleRefresh 已在内部消化失败；这里只负责合并连续保存，避免撞上服务端的刷新锁。
    */
   const autoRefreshAfterSave = React.useCallback(async (): Promise<void> => {
     if (refreshingRef.current) {
@@ -327,29 +358,19 @@ export function App() {
     try {
       do {
         autoRefreshPendingRef.current = false;
-        try {
-          await handleRefresh({ automatic: true });
-        } catch (err) {
-          const message = err instanceof Error ? err.message : "刷新失败";
-          const inProgress = message.includes("刷新进行中");
-          toast({
-            variant: inProgress ? "warning" : "destructive",
-            title: inProgress ? "刷新进行中" : "自动刷新失败",
-            description: inProgress ? "上一轮刷新还没结束，稍后再保存一次即可补上。" : message,
-          });
-        }
+        await handleRefresh({ automatic: true });
       } while (autoRefreshPendingRef.current);
     } finally {
       refreshingRef.current = false;
     }
-  }, [handleRefresh, toast]);
+  }, [handleRefresh]);
 
   const handleSaveSources = async (sources: SourceInput[]) => {
     const result = await client.send<SourcesResponse>("PUT", "/api/sources", { sources });
+    // 响应已带回最新 sources，直接落到 state；不再回拉 /api/state 与 /api/dashboard
     setState((current) => (current ? { ...current, sources: result.sources } : current));
-    await loadState();
-    // 保存后立刻刷新：节点快照与订阅缓存跟上这次改动，省掉用户手动点「刷新」这一步
-    void autoRefreshAfterSave();
+    // 保存后只补一轮刷新（节点快照与订阅缓存），一次保存共 2 个请求
+    void autoRefreshAfterSave().catch(() => {});
   };
 
   const handleReorderSources = async (ids: string[]) => {
@@ -524,11 +545,11 @@ export function App() {
       <AppShell
         title={state?.app.name ?? "SubBoost Lite"}
         version={state?.app.version ?? ""}
-        onLogout={DEMO_MODE ? undefined : () => void handleLogout()}
+        onLogout={DEMO_MODE ? undefined : () => void handleLogout().catch(() => {})}
         navItems={state ? navItems : undefined}
         activeNav={page}
         onNavigate={navigate}
-        onRefresh={state ? () => void handleRefresh() : undefined}
+        onRefresh={state ? () => void handleRefresh().catch(() => {}) : undefined}
         refreshing={refreshing}
         updateNotice={updateNotice}
         onDismissUpdate={handleDismissUpdate}

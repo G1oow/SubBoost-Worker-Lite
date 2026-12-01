@@ -256,6 +256,8 @@ export function SubscriptionShareDialog({
         return;
       }
       toast({ variant: "success", title: "已保存二维码" });
+    } catch {
+      toast({ variant: "destructive", title: "下载失败", description: "生成二维码图片时出错，请重试。" });
     } finally {
       setDownloading(false);
     }
@@ -309,7 +311,7 @@ export function SubscriptionShareDialog({
 
   return (
     <Dialog open={subscription !== null} onOpenChange={(next) => (next ? undefined : onClose())}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="sm:max-w-md" aria-describedby={undefined}>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Icon icon={QrCode} size="md" className="text-fg-60" />

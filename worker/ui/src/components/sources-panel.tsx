@@ -158,7 +158,7 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
             message: err instanceof Error ? err.message : "解析失败",
           });
         }
-      })();
+      })().catch(() => {});
     }, PARSE_DEBOUNCE_MS);
 
     return () => {
@@ -310,9 +310,13 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
   const [reordering, setReordering] = React.useState(false);
   const [orderedIds, setOrderedIds] = React.useState<string[] | null>(null);
   const sourceIds = state.sources.map((source) => source.id);
+  const sourceById = React.useMemo(
+    () => new Map(state.sources.map((source) => [source.id, source])),
+    [state.sources]
+  );
   const visibleIds = orderedIds && orderedIds.length === sourceIds.length &&
     orderedIds.every((id) => sourceIds.includes(id)) ? orderedIds : sourceIds;
-  const visibleSources = visibleIds.map((id) => state.sources.find((source) => source.id === id)!);
+  const visibleSources = visibleIds.map((id) => sourceById.get(id)!);
   const reorder = async (ids: string[]) => {
     if (!onReorder || reordering) return;
     setOrderedIds(ids);
@@ -354,7 +358,7 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
            * 源数量多时操作区被拉得很开、视线难以横向读完。改成卡片列表后
            * 每行自带边框与圆角，行间用 space-y 分隔，边界清楚。
            */
-          <SortableList ids={visibleIds} onReorder={(ids) => void reorder(ids)} labelOf={(id) => state.sources.find((source) => source.id === id)?.name ?? id} disabled={reordering || !onReorder} className="space-y-2.5">
+          <SortableList ids={visibleIds} onReorder={(ids) => void reorder(ids).catch(() => {})} labelOf={(id) => sourceById.get(id)?.name ?? id} disabled={reordering || !onReorder} className="space-y-2.5">
             {visibleSources.map((source) => {
               const status = statusBySource.get(source.id);
               const renamed = Object.keys(source.nodeRenames ?? {}).length;
@@ -383,7 +387,7 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
                       <IconButton
                         label={`查看 ${source.name} 的节点`}
                         variant="ghost"
-                        onClick={() => void openNodes(source)}
+                        onClick={() => void openNodes(source).catch(() => {})}
                         className="min-h-9 min-w-9"
                       >
                         <Icon icon={Network} />
@@ -414,7 +418,7 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
       </CardContent>
 
       <Dialog open={open} onOpenChange={setOpen}>
-          <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-2xl">
+          <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-2xl" aria-describedby={undefined}>
           <DialogHeader>
             <DialogTitle>{editingIndex === null ? "添加源" : "编辑源"}</DialogTitle>
           </DialogHeader>
@@ -528,7 +532,7 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
       </Dialog>
 
       <Dialog open={nodesDialog !== null} onOpenChange={(next) => (next ? undefined : setNodesDialog(null))}>
-        <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-2xl">
+        <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-2xl" aria-describedby={undefined}>
           <DialogHeader>
             <DialogTitle>{nodesDialog ? `节点 · ${nodesDialog.source.name}` : "节点"}</DialogTitle>
           </DialogHeader>
@@ -569,7 +573,7 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
                 </Button>
                 <LoadingButton
                   type="button"
-                  onClick={() => void saveNodeEditing()}
+                  onClick={() => void saveNodeEditing().catch(() => {})}
                   disabled={nodesDialog.loading}
                   loading={saving}
                   loadingLabel="保存中…"
