@@ -104,6 +104,55 @@ describe("buildV2rayNInnerLink", () => {
     expect(buildV2rayNInnerLink({ ...fullNode(), server: "" })).toBeNull();
     expect(buildV2rayNInnerLink({ ...fullNode(), password: "" })).toBeNull();
   });
+
+  it("normalises numeric bandwidth and hop-interval values", () => {
+    const dto = decodePayload(
+      String(buildV2rayNInnerLink({ ...fullNode(), up: 50, down: 0, "hop-interval": 12.9 }))
+    ) as { ProtoExtraObj: Record<string, unknown> };
+    expect(dto.ProtoExtraObj.UpMbps).toBe(50);
+    expect(dto.ProtoExtraObj).not.toHaveProperty("DownMbps");
+    expect(dto.ProtoExtraObj.HopInterval).toBe("12");
+  });
+
+  it("drops values it cannot express instead of guessing", () => {
+    const dto = decodePayload(
+      String(
+        buildV2rayNInnerLink({
+          ...fullNode(),
+          up: 1.5,
+          down: "100 kbps",
+          "hop-interval": 0,
+          obfs: "salamander",
+          "obfs-password": "",
+          ports: "",
+        })
+      )
+    ) as { ProtoExtraObj?: Record<string, unknown> };
+    expect(dto).not.toHaveProperty("ProtoExtraObj");
+
+    const nonNumeric = decodePayload(
+      String(buildV2rayNInnerLink({ ...fullNode(), up: "abc", down: undefined, "hop-interval": "abc" }))
+    ) as { ProtoExtraObj?: Record<string, unknown> };
+    expect(nonNumeric.ProtoExtraObj).not.toHaveProperty("UpMbps");
+    expect(nonNumeric.ProtoExtraObj).not.toHaveProperty("DownMbps");
+    expect(nonNumeric.ProtoExtraObj).not.toHaveProperty("HopInterval");
+  });
+
+  it("falls back to the server name and survives an unserialisable node", () => {
+    const unnamed = buildV2rayNInnerLink({ ...fullNode(), name: "" });
+    expect(decodePayload(String(unnamed)).Remarks).toBe("203.0.113.50");
+    // 字段读取抛错时不要冒泡到整条订阅的解析流程
+    const explosive = {
+      ...fullNode(),
+      get server(): string {
+        throw new Error("boom");
+      },
+    } as unknown as Record<string, unknown>;
+    expect(buildV2rayNInnerLink(explosive)).toBeNull();
+
+    // type 不是字符串：不猜协议，交给调用方回落
+    expect(buildV2rayNInnerLink({ ...fullNode(), type: 7 })).toBeNull();
+  });
 });
 
 describe("buildV2rayNInnerSubscription", () => {
