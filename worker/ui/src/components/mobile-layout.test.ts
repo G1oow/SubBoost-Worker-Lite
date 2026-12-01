@@ -211,7 +211,8 @@ describe("panel layout on mobile", () => {
 
   it("keeps the refresh KPI row at two columns on phones", () => {
     const source = readWorkerUi("components/status-panel.tsx");
-    expect(source).toContain("grid grid-cols-2 gap-2 sm:grid-cols-4");
+    // 五个 KPI（最近刷新 / 上次成功 / 触发方式 / 耗时 / 节点总数）：窄屏仍两列，桌面一排放得下
+    expect(source).toContain("grid grid-cols-2 gap-2 sm:grid-cols-5");
   });
 });
 

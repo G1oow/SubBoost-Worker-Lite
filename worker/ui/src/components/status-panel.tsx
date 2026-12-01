@@ -3,6 +3,7 @@ import { CircleAlert, CircleCheck, Clock, RefreshCw, TriangleAlert } from "lucid
 import { Icon } from "@subboost/ui/components/ui/icon";
 import { EmptyState } from "@subboost/ui/components/ui/empty-state";
 import { Card, CardContent, CardHeader, CardTitle } from "@subboost/ui/components/ui/card";
+import { InlineNote } from "@subboost/ui/components/ui/inline-note";
 import { LoadingButton } from "@subboost/ui/motion/loading-button";
 import { GrowBar } from "@subboost/ui/motion/grow-bar";
 import { cn } from "@subboost/ui/lib/utils";
@@ -11,6 +12,7 @@ import { SortableHandle, SortableItem, SortableList } from "@subboost/ui/compone
 import { mergeReorder, orderRefreshEntries } from "../lib/order-entries";
 import { formatDateTime, formatDuration, formatRelativeTime } from "../lib/format";
 import { buildRefreshBoard, type RefreshEntry, type RefreshTone } from "../lib/refresh-board";
+import { describeStatusStaleness } from "../lib/status-staleness";
 import type { AppState } from "../lib/types";
 
 export type StatusPanelProps = {
@@ -97,9 +99,13 @@ function EntryGroup({ title, entries, onReorder }: { title: string; entries: Ref
   const [saving, setSaving] = React.useState(false);
   const [orderedIds, setOrderedIds] = React.useState<string[] | null>(null);
   const entryIds = entries.map((entry) => entry.id);
+  const entryById = React.useMemo(
+    () => new Map(entries.map((entry) => [entry.id, entry])),
+    [entries]
+  );
   const visibleIds = orderedIds && orderedIds.length === entryIds.length && orderedIds.every((id) => entryIds.includes(id))
     ? orderedIds : entryIds;
-  const visibleEntries = visibleIds.map((id) => entries.find((entry) => entry.id === id)!);
+  const visibleEntries = visibleIds.map((id) => entryById.get(id)!);
   const reorder = async (ids: string[]) => {
     if (!onReorder || saving) return;
     setOrderedIds(ids);
@@ -120,9 +126,9 @@ function EntryGroup({ title, entries, onReorder }: { title: string; entries: Ref
         <p className="text-xs font-medium text-fg-60">{title}</p>
         <span className="text-2xs tabular-nums text-fg-45">{entries.length} 项</span>
       </div>
-      <SortableList ids={visibleIds} onReorder={(ids) => void reorder(ids)} labelOf={(id) => entries.find((entry) => entry.id === id)?.name ?? id} disabled={saving || !onReorder} className="space-y-2">
+      <SortableList ids={visibleIds} onReorder={(ids) => void reorder(ids).catch(() => {})} labelOf={(id) => entryById.get(id)?.name ?? id} disabled={saving || !onReorder} className="space-y-2">
         {visibleEntries.map((entry) => (
-          <EntryRow key={`${entry.kind}-${entry.id}`} entry={entry} disabled={saving || !onReorder || !entries.some((item) => item.id === entry.id)} />
+          <EntryRow key={`${entry.kind}-${entry.id}`} entry={entry} disabled={saving || !onReorder || !entryById.has(entry.id)} />
         ))}
       </SortableList>
     </div>
@@ -133,6 +139,10 @@ function EntryGroup({ title, entries, onReorder }: { title: string; entries: Ref
 export function StatusPanel({ state, onRefresh, refreshing, onReorderSources, onReorderSubscriptions }: StatusPanelProps) {
   const { toast } = useToast();
   const status = state.status;
+  const staleness = React.useMemo(
+    () => describeStatusStaleness(status, state.statusStaleAfterMs),
+    [status, state.statusStaleAfterMs]
+  );
 
   const board = React.useMemo(() => {
     const sourceNames = new Map(state.sources.map((source) => [source.id, source.name]));
@@ -179,6 +189,11 @@ export function StatusPanel({ state, onRefresh, refreshing, onReorderSources, on
           <EmptyState>还没有刷新记录，点击「立即刷新」抓取上游节点。</EmptyState>
         ) : (
           <>
+            {staleness ? (
+              <InlineNote tone={staleness.tone} alert>
+                {staleness.message}
+              </InlineNote>
+            ) : null}
             {/*
               汇总条：结论文字 + 一条按"成功占比"增长的进度条。
               条的百分比 = 成功对象占全部对象的比例，全部成功时满格。
@@ -205,12 +220,17 @@ export function StatusPanel({ state, onRefresh, refreshing, onReorderSources, on
               />
             </div>
 
-            {/* 窄屏也保持两列：四个 KPI 一屏看完，单列会把看板拉得过长 */}
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {/* 窄屏两列、桌面五列：上次成功单独一格，陈旧与否不用点开详情才看得到 */}
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
               <Metric
                 label="最近刷新"
                 value={formatRelativeTime(status?.lastRunAt)}
                 hint={formatDateTime(status?.lastRunAt)}
+              />
+              <Metric
+                label="上次成功"
+                value={formatRelativeTime(status?.lastSuccessAt)}
+                hint={status?.lastSuccessAt ? formatDateTime(status.lastSuccessAt) : "暂无记录"}
               />
               <Metric
                 label="触发方式"

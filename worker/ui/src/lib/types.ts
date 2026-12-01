@@ -73,6 +73,10 @@ export type StatusRecord = {
   lastRunAt: string;
   lastTrigger: "cron" | "manual";
   durationMs: number;
+  /** 旧版本 Worker 不返回这三个字段：`ok` 缺省表示「未知」，不要当成失败 */
+  ok?: boolean;
+  lastSuccessAt?: string;
+  error?: string;
   sources: SourceRefreshStatus[];
   subscriptions: SubscriptionRefreshStatus[];
 };
@@ -96,6 +100,8 @@ export type AppState = {
   config: Record<string, unknown>;
   configIsDefault: boolean;
   status: StatusRecord | null;
+  /** 「多久没成功刷新」判陈旧用的阈值；老版本 Worker 不返回 */
+  statusStaleAfterMs?: number;
   /** 老版本 Worker 不返回这个字段，管理端按「未启用」处理 */
   capabilities?: AppCapabilities;
 };

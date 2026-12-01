@@ -20,7 +20,7 @@ import { TokenGate } from "./token-gate";
 import type { AppState, DashboardStats, SourceNodesResponse } from "../lib/types";
 
 const STATE: AppState = {
-  app: { name: "SubBoost Lite", version: "1.9.6" },
+  app: { name: "SubBoost Lite", version: "1.10.0" },
   sources: [
     {
       id: "s1",
@@ -92,7 +92,7 @@ describe("admin UI rendering", () => {
       )
     );
     expect(html).toContain("SubBoost Lite");
-    expect(html).toContain("v1.9.6");
+    expect(html).toContain("v1.10.0");
     expect(html).toContain("content");
   });
 
@@ -156,6 +156,24 @@ describe("admin UI rendering", () => {
     expect(html).toContain("手动节点");
     // 条形宽度必须与显示的百分比同源，不能用组内归一（否则 40% 会画满）
     expect(html).not.toContain("width:80%");
+  });
+
+  it("shows the last successful refresh time when the latest run failed", () => {
+    const failed = {
+      ...STATE,
+      status: {
+        ...STATE.status!,
+        ok: false,
+        error: "定时刷新失败",
+        lastSuccessAt: "2026-10-09T00:00:00.000Z",
+      },
+    };
+    const html = renderToStaticMarkup(
+      React.createElement(StatusPanel, { state: failed, onRefresh: noopAsync, refreshing: false })
+    );
+    expect(html).toContain("最近一次刷新未完成：定时刷新失败");
+    expect(html).toContain("上次成功刷新在");
+    expect(html).toContain("上次成功");
   });
 
   it("renders the sources panel with both source kinds", () => {
