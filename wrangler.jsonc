@@ -31,6 +31,13 @@
   "kv_namespaces": [
     { "binding": "SUBBOOST_KV", "id": "REPLACE_WITH_KV_NAMESPACE_ID" }
   ],
+  // Workers 原生限流：不占 KV 配额，是 `/api/*`、`/sub/*`、`/s/*` 的首选计数来源。
+  // namespace_id 只是账号内的数字标识（不是密钥），可以进仓库；period 只允许 10 或 60 秒。
+  // 一个 binding 的 limit 对所有 key 生效，代码里用不同前缀区分用途（api: / authfail: / sub-ip:）。
+  // 本地 wrangler dev 若未提供该 binding，worker 会退回内存计数，不会 500。
+  "ratelimits": [
+    { "name": "RATE_LIMITER", "namespace_id": "1001", "simple": { "limit": 60, "period": 60 } }
+  ],
   "triggers": { "crons": ["0 */12 * * *"] },
   // 密钥不进仓库：ADMIN_TOKEN / ENCRYPTION_KEY 必须用 `npx wrangler secret put <NAME>`
   // 或在 Cloudflare Dashboard → Worker → Settings → Variables and Secrets 里添加为 Secret 类型。

@@ -61,7 +61,11 @@ function headersToRecord(headers: Headers): Record<string, string> {
   return record;
 }
 
-async function readBodyWithLimit(response: Response, maxBytes: number): Promise<string> {
+type ByteBudget = {
+  remainingBytes: number;
+};
+
+async function readBodyWithLimit(response: Response, budget: ByteBudget): Promise<string> {
   if (!response.body) return "";
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -70,12 +74,14 @@ async function readBodyWithLimit(response: Response, maxBytes: number): Promise<
     const { done, value } = await reader.read();
     if (done) break;
     totalBytes += value.byteLength;
-    if (totalBytes > maxBytes) {
+    if (totalBytes > budget.remainingBytes) {
       await reader.cancel("response too large").catch(() => undefined);
       throw new ResponseTooLargeError("响应超过大小上限");
     }
     chunks.push(value);
   }
+  // 预算按整条重定向链共享；重定向响应的 body 是直接 cancel 的（不读），不占预算
+  budget.remainingBytes -= totalBytes;
   const bytes = new Uint8Array(totalBytes);
   let offset = 0;
   for (const chunk of chunks) {
@@ -93,6 +99,10 @@ async function performRequest(
   const fetchImpl = deps.fetchImpl ?? fetch;
   let currentUrl = url;
   let redirects = 0;
+  // 整条重定向链共用一个超时信号：每跳各自 timeout 会让最坏耗时变成 (maxRedirects + 1) × timeoutMs
+  const signal = AbortSignal.timeout(options.timeoutMs);
+  // 字节预算同样整链共享，避免「每跳各读一份上限」
+  const budget: ByteBudget = { remainingBytes: options.maxBytes };
 
   while (true) {
     const validation = validatePublicHttpUrl(currentUrl);
@@ -107,7 +117,7 @@ async function performRequest(
           Accept: ACCEPT_HEADER,
         },
         redirect: "manual",
-        signal: AbortSignal.timeout(options.timeoutMs),
+        signal,
       });
     } catch (err) {
       if (isAbortError(err)) throw err;
@@ -141,7 +151,7 @@ async function performRequest(
       continue;
     }
 
-    const text = await readBodyWithLimit(response, options.maxBytes);
+    const text = await readBodyWithLimit(response, budget);
     return {
       status: response.status,
       headers: headersToRecord(response.headers),

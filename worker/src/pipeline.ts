@@ -336,13 +336,20 @@ export async function generateSubscription(
     async ({ source, index }): Promise<SnapshotRecord | null> => {
       const snapshot = existing[index];
       if (snapshot || !opts.onDemand) return snapshot;
-      // 超过预算就不再发起新的抓取，宁可返回不完整但可用的配置
-      if (deps.now().getTime() > deadline) return null;
-      const refreshed = await refreshSource(source, {
-        fetchText: deps.fetchText,
-        defaultUserAgent: deps.defaultUserAgent,
-        now: deps.now,
-      });
+      // 剩余预算同时是单次抓取的超时上限：预算耗尽就完全不发起抓取，
+      // 否则一个完整的 15s × 3 次尝试会远越过客户端自己的超时，用户只看到「拉取失败」。
+      const remainingMs = deadline - deps.now().getTime();
+      if (remainingMs <= 0) return null;
+      const refreshed = await refreshSource(
+        source,
+        {
+          fetchText: deps.fetchText,
+          defaultUserAgent: deps.defaultUserAgent,
+          now: deps.now,
+        },
+        // 重试会成倍消耗预算，按需路径只允许一次尝试：总量上限由剩余预算直接推出
+        { timeoutMs: remainingMs, maxRetries: 0 }
+      );
       if (!refreshed.ok) return null;
       try {
         await store.putSnapshot(refreshed.snapshot);
@@ -622,6 +629,11 @@ async function recordGenerationError(
       lastRunAt: status?.lastRunAt ?? now,
       lastTrigger: status?.lastTrigger ?? "manual",
       durationMs: status?.durationMs ?? 0,
+      // 整轮刷新成功与否只由 refreshAll 维护：客户端按需生成失败只记到订阅条目里，
+      // 否则一次生成报错会把「上次刷新成功」的结论覆盖成失败，状态页的陈旧度判断失真
+      ...(status?.ok !== undefined ? { ok: status.ok } : {}),
+      ...(status?.lastSuccessAt ? { lastSuccessAt: status.lastSuccessAt } : {}),
+      ...(status?.error ? { error: status.error } : {}),
       sources: status?.sources ?? [],
       subscriptions: [
         ...(status?.subscriptions ?? []),
@@ -645,8 +657,10 @@ export async function refreshAll(
   const startedAt = deps.now();
   const startedMs = startedAt.getTime();
   const deadline = startedMs + REFRESH_SOFT_DEADLINE_MS;
+  let previous: StatusRecord | null = null;
 
   try {
+    previous = await store.getStatus();
     const sources = await store.listSources();
     const subs = await store.listStoredSubscriptions();
     const enabled = sources.filter((source) => source.enabled);
@@ -708,15 +722,40 @@ export async function refreshAll(
       }
     }
 
+    const allOk =
+      sourceStatuses.every((item) => item.ok) && subscriptionStatuses.every((item) => item.ok);
     const status: StatusRecord = {
       lastRunAt: startedAt.toISOString(),
       lastTrigger: opts.trigger,
       durationMs: Math.max(0, deps.now().getTime() - startedMs),
+      ok: allOk,
+      ...(allOk
+        ? { lastSuccessAt: startedAt.toISOString() }
+        : previous?.lastSuccessAt
+          ? { lastSuccessAt: previous.lastSuccessAt }
+          : {}),
       sources: sourceStatuses,
       subscriptions: subscriptionStatuses,
     };
     await store.putStatus(status);
     return { status };
+  } catch (err) {
+    const message = sanitizeErrorMessage(err instanceof Error ? err.message : String(err));
+    try {
+      await store.putStatus({
+        lastRunAt: startedAt.toISOString(),
+        lastTrigger: opts.trigger,
+        durationMs: Math.max(0, deps.now().getTime() - startedMs),
+        ok: false,
+        error: message,
+        ...(previous?.lastSuccessAt ? { lastSuccessAt: previous.lastSuccessAt } : {}),
+        sources: previous?.sources ?? [],
+        subscriptions: previous?.subscriptions ?? [],
+      });
+    } catch {
+      // 状态写入失败不应掩盖原始错误
+    }
+    throw err;
   } finally {
     await store.releaseLock(owner);
   }

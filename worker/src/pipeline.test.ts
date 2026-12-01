@@ -14,7 +14,12 @@ import {
 import { createStore, snapshotKey } from "./store";
 import { nodeRenameKey } from "./node-renames";
 import { MemoryKV } from "./test-utils/memory-kv";
-import type { CacheRecord } from "./types";
+import {
+  ON_DEMAND_SOFT_DEADLINE_MS,
+  REFRESH_SOFT_DEADLINE_MS,
+  TTL_LOCK,
+  type CacheRecord,
+} from "./types";
 import type { ParsedNode } from "@subboost/core/types/node";
 import { stableJsonStringify } from "@subboost/core/node-identity";
 import { EMPTY_SUBSCRIPTION_NODE_NAME } from "@subboost/core/subscription/empty-subscription-node";
@@ -561,6 +566,36 @@ describe("getOrGenerateSubscription", () => {
     expect(second.cache.generatedAt).toBe(cached?.generatedAt);
   });
 
+  it("keeps the whole-run verdict when a generation error is recorded", async () => {
+    await h.store.saveSources([{ name: "m", kind: "manual", manualText: ssNode("m", 8388) }]);
+    const { token } = await h.store.createSubscription({ name: "s", sourceIds: [] });
+    const generated = await getOrGenerateSubscription(h.deps, token);
+    expect(generated.kind).toBe("ok");
+    if (generated.kind !== "ok") return;
+
+    await h.store.putStatus({
+      lastRunAt: "2026-10-12T00:00:00.000Z",
+      lastTrigger: "cron",
+      durationMs: 100,
+      ok: true,
+      lastSuccessAt: "2026-10-12T00:00:00.000Z",
+      sources: [],
+      subscriptions: [],
+    });
+    // 配置坏掉 → 生成抛错 → 回退旧缓存，并把这次失败写进订阅条目
+    await h.store.putConfig({ dnsYaml: "dns: [" });
+    const fallback = await getOrGenerateSubscription(h.deps, token);
+    expect(fallback.kind).toBe("ok");
+    if (fallback.kind !== "ok") return;
+    expect(fallback.sub.id).toBe(generated.sub.id);
+
+    const status = await h.store.getStatus();
+    // 整轮刷新的结论不能被一次按需生成失败覆盖
+    expect(status?.ok).toBe(true);
+    expect(status?.lastSuccessAt).toBe("2026-10-12T00:00:00.000Z");
+    expect(status?.subscriptions.at(-1)).toMatchObject({ ok: false });
+  });
+
   /**
    * 回归：源节点内容更新后（节点数与 YAML 字节长度都没变），ETag 必须跟着内容变。
    * 否则客户端带 If-None-Match 会一直拿到 304、继续沿用旧节点，直到用户重新绑定源。
@@ -681,6 +716,59 @@ describe("refreshAll", () => {
     const stored = await h.store.getStatus();
     expect(stored?.lastTrigger).toBe("cron");
     // 锁应被释放
+    await expect(h.store.acquireLock("again")).resolves.toBe(true);
+  });
+
+  it("records lastSuccessAt when every source and subscription succeeds", async () => {
+    await h.store.saveSources([{ name: "m", kind: "manual", manualText: ssNode("m", 8388) }]);
+    const result = await refreshAll(h.deps, { trigger: "manual" });
+    expect("status" in result).toBe(true);
+    if (!("status" in result)) return;
+    expect(result.status.ok).toBe(true);
+    expect(result.status.lastSuccessAt).toBe("2026-10-12T00:00:00.000Z");
+    const stored = await h.store.getStatus();
+    expect(stored?.lastSuccessAt).toBe("2026-10-12T00:00:00.000Z");
+  });
+
+  it("keeps the previous lastSuccessAt when a source fails", async () => {
+    await h.store.putStatus({
+      lastRunAt: "2026-10-01T00:00:00.000Z",
+      lastTrigger: "cron",
+      durationMs: 1,
+      ok: true,
+      lastSuccessAt: "2026-10-01T00:00:00.000Z",
+      sources: [],
+      subscriptions: [],
+    });
+    h.deps.fetchText = (async () => {
+      throw new Error("upstream unavailable");
+    }) as unknown as PipelineDeps["fetchText"];
+    await h.store.saveSources([{ name: "r", kind: "remote", url: "https://r.example.com/sub" }]);
+
+    const result = await refreshAll(h.deps, { trigger: "cron" });
+    expect("status" in result).toBe(true);
+    if (!("status" in result)) return;
+    expect(result.status.ok).toBe(false);
+    expect(result.status.lastSuccessAt).toBe("2026-10-01T00:00:00.000Z");
+  });
+
+  it("writes a failed status and releases the lock when the whole refresh throws", async () => {
+    await h.store.putStatus({
+      lastRunAt: "2026-10-01T00:00:00.000Z",
+      lastTrigger: "cron",
+      durationMs: 1,
+      ok: true,
+      lastSuccessAt: "2026-10-01T00:00:00.000Z",
+      sources: [],
+      subscriptions: [],
+    });
+    vi.spyOn(h.store, "listSources").mockRejectedValueOnce(new Error("kv unavailable"));
+
+    await expect(refreshAll(h.deps, { trigger: "cron" })).rejects.toThrow("kv unavailable");
+    const stored = await h.store.getStatus();
+    expect(stored?.ok).toBe(false);
+    expect(stored?.error).toContain("kv unavailable");
+    expect(stored?.lastSuccessAt).toBe("2026-10-01T00:00:00.000Z");
     await expect(h.store.acquireLock("again")).resolves.toBe(true);
   });
 
@@ -1089,6 +1177,42 @@ describe("on-demand refresh", () => {
     expect(result.kind).toBe("ok");
     if (result.kind !== "ok") return;
     expect(result.cache.nodeCount).toBe(1);
+  });
+
+  it("stops fetching once the budget is spent and sizes the timeout to what is left", async () => {
+    const t0 = Date.parse("2026-10-12T00:00:00.000Z");
+    // now() 调用顺序：预算截止时间、源 a 的剩余预算、源 b 的剩余预算（已超时）
+    h.clock.set([t0, t0 + 1000, t0 + 30 * 1000]);
+    const budgets: Array<{ timeoutMs?: number; maxRetries?: number }> = [];
+    const fetchImpl = vi.fn(
+      async (_url: string, options: { timeoutMs?: number; maxRetries?: number }) => {
+        budgets.push(options);
+        return okResponse(base64Subscription([ssNode("a", 8388)]));
+      }
+    );
+    h.deps.fetchText = fetchImpl as unknown as PipelineDeps["fetchText"];
+
+    await h.store.saveSources([
+      { name: "a", kind: "remote", url: "https://a.example.com/sub" },
+      { name: "b", kind: "remote", url: "https://b.example.com/sub" },
+    ]);
+    const { token } = await h.store.createSubscription({ name: "s", sourceIds: [] });
+    const result = await getOrGenerateSubscription(h.deps, token);
+
+    expect(result.kind).toBe("ok");
+    // 预算耗尽的源不再发起抓取，也不会再等一个完整超时
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    // 单次超时 = 剩余预算；重试会成倍消耗预算，所以关闭
+    expect(budgets[0].timeoutMs).toBe(ON_DEMAND_SOFT_DEADLINE_MS - 1000);
+    expect(budgets[0].maxRetries).toBe(0);
+  });
+
+});
+
+describe("刷新锁 TTL", () => {
+  it("outlives the refresh soft deadline", () => {
+    // 锁 TTL 短于刷新预算时，长跑还没结束锁就过期，第二个实例一定闯进来重写缓存
+    expect(TTL_LOCK * 1000).toBeGreaterThan(REFRESH_SOFT_DEADLINE_MS);
   });
 });
 

@@ -14,7 +14,22 @@ import { requireAdmin } from "./auth";
 import { ApiError, BODY_LIMITS } from "./errors";
 import { buildApiErrorBody } from "@subboost/server-core/http";
 import { error, json, readJsonBody, withSecurityHeaders, WORKER_DOCUMENT_CSP } from "./http";
-import { API_RATE_LIMIT_POLICY, consumeRateLimit, resolveClientIp } from "./rate-limit";
+import { logRequest, SLOW_REQUEST_MS } from "./log";
+import {
+  API_AUTH_FAILURE_POLICY,
+  API_RATE_LIMIT_POLICY,
+  consumeApiRateLimit,
+  recordAuthFailure,
+  resolveClientIp,
+  resolveRateLimiterBinding,
+} from "./rate-limit";
+import {
+  consumeSubscriptionRateLimit,
+  guardSubscriptionLookup,
+  negativeCacheKey,
+  resolveNegativeCache,
+  type NegativeCache,
+} from "./subscription-guard";
 import {
   buildCacheETag,
   getOrGenerateSubscription,
@@ -33,17 +48,20 @@ import { resolveDefaultUserAgent } from "./sources";
 import { validatePublicHttpUrl } from "./ssrf";
 import { createStore, type Store } from "./store";
 import { normalizeProxyChains } from "@subboost/core/subscription/config-utils";
+import { validateConfigInput } from "@subboost/core/config/validate";
 import { isNewerVersion } from "@subboost/server-core/update/latest-version";
 import { REPOSITORY_RELEASES_URL } from "@subboost/server-core/repository";
 import { checkForUpdate } from "./update-check";
 import {
   MAX_MANUAL_TEXT_BYTES,
+  MAX_TOTAL_MANUAL_TEXT_BYTES,
   MAX_PARSE_ERRORS,
   MAX_SOURCE_NAME_LENGTH,
   MAX_SOURCES,
   MAX_SUBSCRIPTIONS,
   MAX_USER_AGENT_LENGTH,
   SHORT_CODE_PATTERN,
+  STATUS_STALE_AFTER_MS,
   type SnapshotRecord,
   type SourceInput,
   type StoredSubscription,
@@ -53,6 +71,8 @@ import {
 export type RouterDeps = {
   pipeline?: PipelineDeps;
   now?: () => Date;
+  /** 订阅入口的负缓存实现：缺省读运行时的 Cache API，测试注入内存实现，null 表示直接透传 */
+  negativeCache?: NegativeCache | null;
 };
 
 const APP_NAME_FALLBACK = "SubBoost Lite";
@@ -134,6 +154,7 @@ async function validateSources(input: unknown): Promise<SourceInput[]> {
   }
 
   const sources: SourceInput[] = [];
+  let totalManualTextBytes = 0;
   for (let index = 0; index < raw.length; index += 1) {
     const item = raw[index];
     const prefix = `第 ${index + 1} 个源：`;
@@ -186,8 +207,23 @@ async function validateSources(input: unknown): Promise<SourceInput[]> {
     }
 
     const manualText = stringField(item.manualText);
-    if (new TextEncoder().encode(manualText).byteLength > MAX_MANUAL_TEXT_BYTES) {
-      throw new ApiError(400, "VALIDATION_ERROR", `${prefix}手动节点文本超过 512 KiB`);
+    const manualTextBytes = new TextEncoder().encode(manualText).byteLength;
+    if (manualTextBytes > MAX_MANUAL_TEXT_BYTES) {
+      throw new ApiError(
+        400,
+        "VALIDATION_ERROR",
+        `${prefix}手动节点文本超过 ${Math.floor(MAX_MANUAL_TEXT_BYTES / 1024)} KiB`
+      );
+    }
+    // 单源合规不代表合计合规：所有源存在同一个 KV 值里，合计超限时写入必然失败
+    totalManualTextBytes += manualTextBytes;
+    if (totalManualTextBytes > MAX_TOTAL_MANUAL_TEXT_BYTES) {
+      throw new ApiError(
+        400,
+        "VALIDATION_ERROR",
+        `所有手动源文本合计超过 ${Math.floor(MAX_TOTAL_MANUAL_TEXT_BYTES / 1024 / 1024)} MiB` +
+          `（第 ${index + 1} 个源处触顶），请精简节点文本或改用远程订阅源`
+      );
     }
     let parsed;
     try {
@@ -235,35 +271,70 @@ function requireObjectBody(body: unknown): Record<string, unknown> {
   return body;
 }
 
-/**
- * `/api/*` 限流：按客户端 IP 计固定窗口，放在鉴权之前。
- *
- * 放在 `requireAdmin` 之前是有意的：错误的 Bearer token 也要消耗配额，
- * 否则猜 token 的脚本可以无限次尝试而不触发任何计数。
- *
- * 拿不到可信客户端 IP 时直接放行——Cloudflare 边缘一定会带 `CF-Connecting-IP`；
- * 缺它说明是本地 `wrangler dev` 或浏览器内演示后端，不该被限流干扰。
- */
-async function enforceApiRateLimit(
-  request: Request,
-  env: Env,
-  deps: RouterDeps
-): Promise<Response | null> {
-  const ip = resolveClientIp(request);
-  if (!ip) return null;
+function rateLimitedResponse(retryAfterSeconds: number): Response {
+  return json(buildApiErrorBody("请求过于频繁，请稍后重试", "RATE_LIMITED"), 429, {
+    "retry-after": String(retryAfterSeconds),
+  });
+}
 
-  const now = (deps.now ?? (() => new Date()))();
-  const outcome = await consumeRateLimit(env.SUBBOOST_KV, {
+/**
+ * `/api/*` 业务限流：按客户端 IP 计固定窗口，放在鉴权之前。
+ *
+ * 三个刻意的取舍：
+ *
+ * - 优先用 Workers 原生 Rate Limiting binding，没有绑定就退回 isolate 内存计数，两条路径都不写 KV。
+ * - 放在 `requireAdmin` 之前：错误的 Bearer token 也要消耗配额，否则猜 token 的脚本不触发任何计数。
+ *   但「能被未授权请求触发的 KV 写入」本身是配额漏洞（免费额度 1000 写/天），
+ *   所以只有「鉴权失败」这一种计数落 KV（见 recordUnauthorizedAttempt），键前缀是 `authfail:*`。
+ * - 拿不到可信客户端 IP 时直接放行：Cloudflare 边缘一定会带 `CF-Connecting-IP`，
+ *   缺它说明是本地 `wrangler dev` 或浏览器内演示后端，不该被限流干扰。
+ */
+async function enforceApiRateLimit(ip: string | null, env: Env, now: Date): Promise<Response | null> {
+  if (!ip) return null;
+  const outcome = await consumeApiRateLimit(env, {
     bucket: "api",
     ip,
     policy: API_RATE_LIMIT_POLICY,
     now,
   });
-  if (outcome.allowed) return null;
+  return outcome.allowed ? null : rateLimitedResponse(outcome.retryAfterSeconds);
+}
 
-  return json(buildApiErrorBody("请求过于频繁，请稍后重试", "RATE_LIMITED"), 429, {
-    "retry-after": String(outcome.retryAfterSeconds),
+/**
+ * 记一次鉴权失败，超阈值后把 IP 锁到窗口结束。
+ *
+ * 这是 `/api/*` 上唯一的 KV 写路径；超限后只读不写，写次数被 policy.limit 卡住。
+ * 只锁「正在失败的请求」，正确 token 不受影响——避免伪造 IP 把管理员自己锁在门外。
+ */
+async function recordUnauthorizedAttempt(ip: string | null, env: Env, now: Date): Promise<Response | null> {
+  if (!ip) return null;
+  const outcome = await recordAuthFailure(env, { ip, policy: API_AUTH_FAILURE_POLICY, now });
+  return outcome.allowed ? null : rateLimitedResponse(outcome.retryAfterSeconds);
+}
+
+/**
+ * 订阅入口（`/sub/*`、`/s/*`）的限流：IP 与凭据两个维度，同样不写 KV。
+ * 429 用纯文本，与这两个入口其余非 200 响应保持一致。
+ */
+async function enforceSubscriptionRateLimit(
+  request: Request,
+  env: Env,
+  credential: string,
+  now: Date
+): Promise<Response | null> {
+  const outcome = await consumeSubscriptionRateLimit({
+    ip: resolveClientIp(request),
+    credential,
+    binding: resolveRateLimiterBinding(env),
+    now,
   });
+  if (outcome.allowed) return null;
+  return textResponse(
+    "Too many requests",
+    429,
+    { "retry-after": String(outcome.retryAfterSeconds) },
+    request.method.toUpperCase() === "HEAD"
+  );
 }
 
 async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<Response> {
@@ -277,10 +348,21 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
     return json({ ok: true });
   }
 
-  const limited = await enforceApiRateLimit(request, env, deps);
+  const now = (deps.now ?? (() => new Date()))();
+  const ip = resolveClientIp(request);
+
+  const limited = await enforceApiRateLimit(ip, env, now);
   if (limited) return limited;
 
-  await requireAdmin(request, env);
+  try {
+    await requireAdmin(request, env);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) {
+      const locked = await recordUnauthorizedAttempt(ip, env, now);
+      if (locked) return locked;
+    }
+    throw err;
+  }
 
   if (path === "/api/state" && method === "GET") {
     const [{ config, isDefault }, sources, subscriptions, status] = await Promise.all([
@@ -296,6 +378,8 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
       config,
       configIsDefault: isDefault,
       status,
+      // 陈旧阈值由服务端下发，避免管理端自己写死「多久算久」
+      statusStaleAfterMs: STATUS_STALE_AFTER_MS,
       // 管理端据此决定是否显示 age 加密链接与一键导入按钮
       capabilities: { age: ageCapabilities(resolveAgeConfig(env)) },
     });
@@ -330,7 +414,7 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
   }
 
   if (path === "/api/sources" && method === "PUT") {
-    const body = await readJsonBody(request, BODY_LIMITS.large);
+    const body = await readJsonBody(request, BODY_LIMITS.sources);
     const inputs = await validateSources(body);
     const sources = await store.saveSources(inputs);
     return json({ sources });
@@ -342,11 +426,10 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
       store.listSubscriptions(url.origin),
       store.getStatus(),
     ]);
-    const snapshots = new Map<string, SnapshotRecord | null>();
-    await Promise.all(
-      sources.map(async (source) => {
-        snapshots.set(source.id, await store.getSnapshot(source.id));
-      })
+    // 批量读：N 个源只消耗 ⌈N/100⌉ 次 KV 操作，而不是 N 次往返（store.getSnapshots 分片）
+    const snapshotList = await store.getSnapshots(sources.map((source) => source.id));
+    const snapshots = new Map<string, SnapshotRecord | null>(
+      sources.map((source, index) => [source.id, snapshotList[index] ?? null])
     );
     return json(
       buildDashboardStats({
@@ -449,7 +532,17 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
 
   if (path === "/api/config" && method === "PUT") {
     const body = await readJsonBody(request, BODY_LIMITS.large);
-    const config = requireObjectBody(body);
+    const candidate = requireObjectBody(body);
+    // 生成侧对脏值一律回退默认值，所以必须在写入前拦下明显不对的类型，
+    // 否则非法配置会静默进 KV，只在每次生成时兜底
+    const validation = validateConfigInput(candidate);
+    if (!validation.ok) {
+      const detail = validation.issues
+        .map((item) => (item.path ? `${item.path} ${item.message}` : item.message))
+        .join("；");
+      throw new ApiError(400, "VALIDATION_ERROR", `配置校验失败：${detail}`);
+    }
+    const config = validation.config;
     await store.putConfig(config);
     return json({ config, configIsDefault: false });
   }
@@ -841,7 +934,7 @@ function buildShareLinksSubscriptionResponse(
   return withSecurityHeaders(new Response(isHead ? null : body, { status: 200, headers }));
 }
 
-export async function route(
+async function routeOnce(
   request: Request,
   env: Env,
   deps: RouterDeps = {}
@@ -870,6 +963,9 @@ export async function route(
     }
 
     const isHead = request.method.toUpperCase() === "HEAD";
+    // 负缓存只在运行时提供 Cache API 时生效；测试环境与浏览器演示后端拿不到就透传
+    const negativeCache = deps.negativeCache === undefined ? resolveNegativeCache() : deps.negativeCache;
+    const now = (deps.now ?? (() => new Date()))();
 
     if (path.startsWith("/sub/")) {
       let token: string;
@@ -881,13 +977,21 @@ export async function route(
       if (!token || token.includes("/")) {
         return textResponse("Not found", 404, undefined, isHead);
       }
+      const limited = await enforceSubscriptionRateLimit(request, env, token, now);
+      if (limited) return limited;
       const pipelineDeps = buildPipelineDeps(env, deps);
       return await handleSubscription(request, {
         age: resolveAgeConfig(env),
         appName: appName(env),
         format: parseSubscriptionFormat(url.searchParams.get("format")),
         target: parseImportTarget(url.searchParams.get("target")),
-        resolve: () => getOrGenerateSubscription(pipelineDeps, token),
+        // 未命中与无节点会被负缓存，命中后不再读 tokidx:* / meta:subs
+        resolve: () =>
+          guardSubscriptionLookup({
+            load: () => getOrGenerateSubscription(pipelineDeps, token),
+            key: negativeCacheKey("token", token),
+            cache: negativeCache,
+          }),
         findStored: () => pipelineDeps.store.findSubscriptionByToken(token),
       });
     }
@@ -903,13 +1007,20 @@ export async function route(
       if (!SHORT_CODE_PATTERN.test(code)) {
         return textResponse("Not found", 404, undefined, isHead);
       }
+      const limited = await enforceSubscriptionRateLimit(request, env, code, now);
+      if (limited) return limited;
       const pipelineDeps = buildPipelineDeps(env, deps);
       return await handleSubscription(request, {
         age: resolveAgeConfig(env),
         appName: appName(env),
         format: parseSubscriptionFormat(url.searchParams.get("format")),
         target: parseImportTarget(url.searchParams.get("target")),
-        resolve: () => getOrGenerateSubscriptionByShortCode(pipelineDeps, code),
+        resolve: () =>
+          guardSubscriptionLookup({
+            load: () => getOrGenerateSubscriptionByShortCode(pipelineDeps, code),
+            key: negativeCacheKey("short-code", code),
+            cache: negativeCache,
+          }),
         findStored: () => pipelineDeps.store.findSubscriptionByShortCode(code),
       });
     }
@@ -924,6 +1035,36 @@ export async function route(
     console.error("unhandled route error", err instanceof Error ? err.name : "Error");
     return error(new ApiError(500, "INTERNAL_ERROR", "Internal error"));
   }
+}
+
+/**
+ * 路由入口：只负责计时与「异常/慢请求」的结构化日志，真正分派在 routeOnce 里。
+ *
+ * 日志字段固定且路径已脱敏（`/sub/<token>` 与 `/s/<code>` 的凭据不会进日志），
+ * 详见 worker/src/log.ts。
+ */
+export async function route(
+  request: Request,
+  env: Env,
+  deps: RouterDeps = {}
+): Promise<Response> {
+  const startedAt = Date.now();
+  const method = request.method.toUpperCase();
+  let path = "";
+  try {
+    path = new URL(request.url).pathname;
+  } catch {
+    // URL 不可解析时留空：日志里没有路径总比抛错好
+  }
+
+  const response = await routeOnce(request, env, deps);
+  const durationMs = Date.now() - startedAt;
+  if (response.status >= 500) {
+    logRequest({ event: "request-failed", method, path, status: response.status, durationMs });
+  } else if (durationMs >= SLOW_REQUEST_MS) {
+    logRequest({ event: "request-slow", method, path, status: response.status, durationMs });
+  }
+  return response;
 }
 
 

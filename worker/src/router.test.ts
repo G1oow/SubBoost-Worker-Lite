@@ -11,6 +11,9 @@ import { createStore } from "./store";
 import { MemoryKV } from "./test-utils/memory-kv";
 import { refreshAll, type PipelineDeps } from "./pipeline";
 import { resolveDefaultUserAgent } from "./sources";
+import { BODY_LIMITS } from "./errors";
+import { MAX_TOTAL_MANUAL_TEXT_BYTES } from "./types";
+import { SUBSCRIPTION_CREDENTIAL_POLICY } from "./subscription-guard";
 
 const ADMIN_TOKEN = "test-admin-token";
 const ENCRYPTION_KEY = "router-test-key-0123456789";
@@ -84,9 +87,10 @@ describe("router auth", () => {
     const response = await route(apiRequest("/api/state"), h.env, h.deps);
     expect(response.status).toBe(200);
     const body = (await response.json()) as Record<string, unknown>;
-    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.9.6" });
+    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.10.0" });
     expect(body.configIsDefault).toBe(true);
     expect(body.status).toBeNull();
+    expect(body.statusStaleAfterMs).toBe(24 * 60 * 60 * 1000);
     expect(response.headers.get("cache-control")).toBe("no-store");
   });
 });
@@ -174,6 +178,33 @@ describe("router sources", () => {
     );
     expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({ code: "VALIDATION_ERROR" });
+  });
+
+  it("拒绝手动文本合计超预算（单源各自合规也不行）", async () => {
+    const h = createHarness();
+    // 每个源约 480 KiB（行尾空格填充，仍然只解析出 1 个节点），9 个累计超过 4 MiB 预算。
+    // 用空格而不是空行：JSON 不转义空格，body 体积与文本体积同量级（换行会被转义成 2 字符）。
+    const padding = " ".repeat(480 * 1024);
+    const sources = Array.from({ length: 9 }, (_, i) => ({
+      name: `manual-${i}`,
+      kind: "manual",
+      manualText: `${SS}${padding}`,
+    }));
+    const response = await route(
+      apiRequest("/api/sources", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ sources }),
+      }),
+      h.env,
+      h.deps
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ code: "VALIDATION_ERROR" });
+  });
+
+  it("源的 body 上限必须大于手动文本合计预算", () => {
+    expect(BODY_LIMITS.sources).toBeGreaterThan(MAX_TOTAL_MANUAL_TEXT_BYTES);
   });
 
   it("rejects a private remote URL and mentions the index", async () => {
@@ -267,6 +298,44 @@ describe("router config", () => {
     );
     expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({ code: "VALIDATION_ERROR" });
+  });
+
+  it("rejects wrong field types without persisting them", async () => {
+    const h = createHarness();
+    const response = await route(
+      apiRequest("/api/config", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ mixedPort: "7897", allowLan: "false" }),
+      }),
+      h.env,
+      h.deps
+    );
+    expect(response.status).toBe(400);
+    const body = (await response.json()) as { code: string; error: string };
+    expect(body.code).toBe("VALIDATION_ERROR");
+    expect(body.error).toContain("mixedPort 必须是数字");
+    // 非法配置不能落库：重置前的状态仍是默认配置
+    const state = (await (await route(apiRequest("/api/state"), h.env, h.deps)).json()) as {
+      configIsDefault: boolean;
+    };
+    expect(state.configIsDefault).toBe(true);
+  });
+
+  it("keeps unknown config keys alongside validated ones", async () => {
+    const h = createHarness();
+    const response = await route(
+      apiRequest("/api/config", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ mixedPort: 7897, legacyField: { keep: true } }),
+      }),
+      h.env,
+      h.deps
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { config: Record<string, unknown> };
+    expect(body.config).toMatchObject({ mixedPort: 7897, legacyField: { keep: true } });
   });
 
   it("saves and resets a config", async () => {
@@ -813,7 +882,8 @@ describe("router short links", () => {
     const { dto } = await createSubscription(h);
 
     const shortLink = await createShortLink(h, dto.id);
-    expect(shortLink).toMatch(/^https:\/\/worker\.example\.com\/s\/[A-Za-z0-9_-]{8}$/);
+    // 短码是 16 字符（96 bit）；存量 8 字符短码仍可解析，见 SHORT_CODE_PATTERN
+    expect(shortLink).toMatch(/^https:\/\/worker\.example\.com\/s\/[A-Za-z0-9_-]{16}$/);
     // 幂等：重复生成返回同一个短码
     await expect(createShortLink(h, dto.id)).resolves.toBe(shortLink);
 
@@ -1429,5 +1499,106 @@ describe("router age-only mode", () => {
     );
     // 配置错误时不能把实例锁死：明文照常输出，加密通道报 503
     expect(response.status).toBe(200);
+  });
+});
+
+describe("router 订阅入口限流与负缓存", () => {
+  /** 内存版 Cache API：只实现负缓存用到的 match/put */
+  function createMemoryNegativeCache() {
+    const entries = new Map<string, string>();
+    return {
+      entries,
+      match: async (key: string) => {
+        const body = entries.get(key);
+        return body === undefined ? undefined : new Response(body, { status: 200 });
+      },
+      put: async (key: string, response: Response) => {
+        entries.set(key, await response.text());
+      },
+    };
+  }
+
+  it("未知 token 的第二次请求命中负缓存，不再读 KV", async () => {
+    const h = createHarness();
+    const deps = { ...h.deps, negativeCache: createMemoryNegativeCache() };
+
+    const first = await route(new Request("https://worker.example.com/sub/unknown"), h.env, deps);
+    expect(first.status).toBe(404);
+    expect(await first.text()).toBe("Not found");
+
+    const operationsAfterFirst = h.kv.operationCount;
+    const second = await route(new Request("https://worker.example.com/sub/unknown"), h.env, deps);
+    expect(second.status).toBe(404);
+    expect(await second.text()).toBe("Not found");
+    expect(h.kv.operationCount).toBe(operationsAfterFirst);
+  });
+
+  it("未知短码同样进负缓存，且不影响 404 语义", async () => {
+    const h = createHarness();
+    const deps = { ...h.deps, negativeCache: createMemoryNegativeCache() };
+
+    const first = await route(new Request("https://worker.example.com/s/AAAAAAAA"), h.env, deps);
+    expect(first.status).toBe(404);
+    expect(await first.text()).toBe("Not found");
+
+    const operationsAfterFirst = h.kv.operationCount;
+    const second = await route(new Request("https://worker.example.com/s/AAAAAAAA"), h.env, deps);
+    expect(second.status).toBe(404);
+    expect(await second.text()).toBe("Not found");
+    expect(h.kv.operationCount).toBe(operationsAfterFirst);
+  });
+
+  it("no-nodes 的 503 也进负缓存，Retry-After 保持 600", async () => {
+    const h = createHarness();
+    const deps = { ...h.deps, negativeCache: createMemoryNegativeCache() };
+    const { token } = await h.store.createSubscription({ name: "empty", sourceIds: [] });
+
+    const first = await route(new Request(`https://worker.example.com/sub/${token}`), h.env, deps);
+    expect(first.status).toBe(503);
+    expect(first.headers.get("retry-after")).toBe("600");
+
+    const operationsAfterFirst = h.kv.operationCount;
+    const second = await route(new Request(`https://worker.example.com/sub/${token}`), h.env, deps);
+    expect(second.status).toBe(503);
+    expect(await second.text()).toBe("No nodes available");
+    expect(second.headers.get("retry-after")).toBe("600");
+    expect(h.kv.operationCount).toBe(operationsAfterFirst);
+  });
+
+  it("成功响应不写负缓存：ETag 与 headers 语义不变", async () => {
+    const h = createHarness();
+    const deps = { ...h.deps, negativeCache: createMemoryNegativeCache() };
+    await h.store.saveSources([{ name: "m", kind: "manual", manualText: SS }]);
+    const { token } = await h.store.createSubscription({ name: "myprofile", sourceIds: [] });
+
+    const first = await route(new Request(`https://worker.example.com/sub/${token}`), h.env, deps);
+    const etag = first.headers.get("etag");
+    expect(first.status).toBe(200);
+    expect(first.headers.get("cache-control")).toBe("private, no-cache");
+    expect(first.headers.get("x-robots-tag")).toBe("noindex");
+
+    const second = await route(
+      new Request(`https://worker.example.com/sub/${token}`, { headers: { "if-none-match": etag as string } }),
+      h.env,
+      deps
+    );
+    expect(second.status).toBe(304);
+    expect(second.headers.get("etag")).toBe(etag);
+  });
+
+  it("同一凭据连续请求超过阈值后返回 429，并带 retry-after", async () => {
+    const h = createHarness();
+    const deps = { ...h.deps, negativeCache: createMemoryNegativeCache() };
+    const token = "flood-credential";
+
+    for (let index = 0; index < SUBSCRIPTION_CREDENTIAL_POLICY.limit; index += 1) {
+      const response = await route(new Request(`https://worker.example.com/sub/${token}`), h.env, deps);
+      expect(response.status).toBe(404);
+    }
+
+    const blocked = await route(new Request(`https://worker.example.com/sub/${token}`), h.env, deps);
+    expect(blocked.status).toBe(429);
+    expect(await blocked.text()).toBe("Too many requests");
+    expect(Number(blocked.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
   });
 });

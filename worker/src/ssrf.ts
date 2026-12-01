@@ -182,6 +182,26 @@ export function isBlockedHostname(hostname: string): boolean {
   return false;
 }
 
+/**
+ * 允许的目标端口。
+ *
+ * 订阅源与一键导入都是抓网页，正常只会用到 80/443；额外放行的几个是 Cloudflare 支持的
+ * web 替代端口，用来照顾把订阅放在 8080/8443 这类端口上的自建服务。
+ * 除此之外一律拒绝：`http://<host>:22`、`:6379` 这类非常规端口可用于探测内网服务。
+ */
+export const ALLOWED_URL_PORTS: ReadonlySet<number> = new Set([
+  80, 443, 2052, 2053, 2082, 2083, 2086, 2087, 2095, 2096, 8080, 8443,
+]);
+
+/** 默认端口在 URL 里会被折成空字符串，这里还原成实际端口号再判断 */
+export function resolveUrlPort(url: URL): number {
+  if (url.port) {
+    const parsed = Number.parseInt(url.port, 10);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return url.protocol === "https:" ? 443 : 80;
+}
+
 export function validatePublicHttpUrl(input: string): UrlValidation {
   let url: URL;
   try {
@@ -195,6 +215,13 @@ export function validatePublicHttpUrl(input: string): UrlValidation {
   }
   if (url.username || url.password) {
     return { ok: false, reason: "URL 不允许包含用户名密码" };
+  }
+  const port = resolveUrlPort(url);
+  if (!ALLOWED_URL_PORTS.has(port)) {
+    return {
+      ok: false,
+      reason: `目标端口 ${port} 不在允许范围内（仅允许 80/443 与少量 web 替代端口）`,
+    };
   }
   if (isBlockedHostname(url.hostname)) {
     return { ok: false, reason: "目标地址不允许" };

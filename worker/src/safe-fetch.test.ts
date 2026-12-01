@@ -149,4 +149,52 @@ describe("fetchText", () => {
     expect(result.text).toBe("recovered");
     expect(fetchImpl).toHaveBeenCalledTimes(3);
   });
+  it("整条重定向链共享一个总超时，不会每跳各等一个 timeoutMs", async () => {
+    const hopDelayMs = 80;
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      // 模拟边缘上「每跳都慢」的情况：只有信号真的共享，总耗时才会被卡住
+      await new Promise<void>((resolve, reject) => {
+        const signal = init?.signal;
+        const timer = setTimeout(resolve, hopDelayMs);
+        signal?.addEventListener("abort", () => {
+          clearTimeout(timer);
+          const abortError = new Error("aborted");
+          abortError.name = "AbortError";
+          reject(abortError);
+        });
+      });
+      return redirectResponse("https://example.com/hop-next");
+    });
+
+    const startedAt = Date.now();
+    await expect(
+      fetchText(
+        "https://example.com/hop0",
+        { userAgent: "test-agent", timeoutMs: 150, maxRedirects: 3 },
+        { fetchImpl: fetchImpl as unknown as typeof fetch, sleep: noSleep }
+      )
+    ).rejects.toMatchObject({ name: "AbortError" });
+
+    // 每跳独立超时时会跑完 4 跳（共约 320ms）并抛 TooManyRedirectsError；
+    // 共享预算时第 2 跳就会撞上总超时。
+    expect(fetchImpl.mock.calls.length).toBeLessThan(4);
+    expect(Date.now() - startedAt).toBeLessThan(hopDelayMs * 4);
+  });
+
+  it("重定向之后的响应仍受总字节预算约束", async () => {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "https://example.com/start") return redirectResponse("https://example.com/big");
+      return textResponse("x".repeat(4096));
+    });
+
+    await expect(
+      fetchText(
+        "https://example.com/start",
+        { userAgent: "test-agent", maxBytes: 1024 },
+        { fetchImpl: fetchImpl as unknown as typeof fetch, sleep: noSleep }
+      )
+    ).rejects.toBeInstanceOf(ResponseTooLargeError);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
 });

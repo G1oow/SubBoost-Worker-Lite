@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { HSTS_VALUE, WORKER_DOCUMENT_CSP } from "./http";
-import { API_RATE_LIMIT_POLICY, rateLimitKey, rateLimitWindow } from "./rate-limit";
+import { API_AUTH_FAILURE_POLICY, API_RATE_LIMIT_POLICY, AUTH_FAILURE_KEY_PREFIX, rateLimitWindow } from "./rate-limit";
 import { route } from "./router";
 import { createStore } from "./store";
 import { MemoryKV } from "./test-utils/memory-kv";
@@ -122,21 +122,33 @@ describe("router 安全响应头", () => {
 });
 
 describe("router /api/* 限流", () => {
-  const ip = "203.0.113.9";
+  /**
+   * 把某个 IP 的业务配额打满。
+   * 打的是一个不存在的接口路径：通过鉴权后立刻 404，既消耗配额又不产生 KV 读写。
+   */
+  function budgetRequest(address: string, token: string | null = ADMIN_TOKEN): Request {
+    const headers = new Headers({ "cf-connecting-ip": address });
+    if (token) headers.set("authorization", `Bearer ${token}`);
+    return new Request("https://worker.example.com/api/__budget__", { headers });
+  }
 
-  function seedCounter(h: Harness, count: number, address = ip): string {
-    const { index } = rateLimitWindow(API_RATE_LIMIT_POLICY, NOW);
-    const key = rateLimitKey("api", address, index);
-    void h.kv.put(key, String(count), { expirationTtl: 120 });
-    return key;
+  async function spendApiBudget(h: Harness, address: string, times: number): Promise<void> {
+    for (let index = 0; index < times; index += 1) {
+      await route(budgetRequest(address), h.env, h.deps);
+    }
+  }
+
+  function unauthorizedState(address: string): Request {
+    return new Request("https://worker.example.com/api/state", { headers: { "cf-connecting-ip": address } });
   }
 
   it("配额用尽后返回 429，即使 token 正确也不泄漏数据", async () => {
     const h = createHarness();
-    seedCounter(h, API_RATE_LIMIT_POLICY.limit);
+    const address = "203.0.113.21";
+    await spendApiBudget(h, address, API_RATE_LIMIT_POLICY.limit);
 
     const response = await route(
-      apiRequest("/api/state", { headers: { "cf-connecting-ip": ip } }),
+      apiRequest("/api/state", { headers: { "cf-connecting-ip": address } }),
       h.env,
       h.deps
     );
@@ -150,30 +162,19 @@ describe("router /api/* 限流", () => {
 
   it("错误的 token 同样消耗配额，猜 token 会把自己挡住", async () => {
     const h = createHarness();
-    seedCounter(h, API_RATE_LIMIT_POLICY.limit - 1);
+    const address = "203.0.113.22";
+    await spendApiBudget(h, address, API_RATE_LIMIT_POLICY.limit - 1);
 
-    const wrong = await route(
-      new Request("https://worker.example.com/api/state", {
-        headers: { authorization: "Bearer wrong", "cf-connecting-ip": ip },
-      }),
-      h.env,
-      h.deps
-    );
+    const wrong = await route(unauthorizedState(address), h.env, h.deps);
     expect(wrong.status).toBe(401);
 
-    const blocked = await route(
-      new Request("https://worker.example.com/api/state", {
-        headers: { authorization: "Bearer wrong", "cf-connecting-ip": ip },
-      }),
-      h.env,
-      h.deps
-    );
+    const blocked = await route(unauthorizedState(address), h.env, h.deps);
     expect(blocked.status).toBe(429);
   });
 
   it("不同 IP 各自计数", async () => {
     const h = createHarness();
-    seedCounter(h, API_RATE_LIMIT_POLICY.limit);
+    await spendApiBudget(h, "203.0.113.23", API_RATE_LIMIT_POLICY.limit);
 
     const other = await route(
       apiRequest("/api/state", { headers: { "cf-connecting-ip": "198.51.100.7" } }),
@@ -186,10 +187,83 @@ describe("router /api/* 限流", () => {
 
   it("没有可信客户端 IP 时放行（本地 wrangler dev / 演示后端）", async () => {
     const h = createHarness();
-    seedCounter(h, API_RATE_LIMIT_POLICY.limit);
+    await spendApiBudget(h, "203.0.113.24", API_RATE_LIMIT_POLICY.limit);
 
     const response = await route(apiRequest("/api/state"), h.env, h.deps);
 
     expect(response.status).toBe(200);
+  });
+
+  it("/api/health 免限流免鉴权", async () => {
+    const h = createHarness();
+    const address = "203.0.113.25";
+    await spendApiBudget(h, address, API_RATE_LIMIT_POLICY.limit);
+
+    const response = await route(
+      new Request("https://worker.example.com/api/health", { headers: { "cf-connecting-ip": address } }),
+      h.env,
+      h.deps
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true });
+  });
+
+  it("不带 token 的请求不会产生 ratelimit:* 的 KV 写入", async () => {
+    const h = createHarness();
+    const address = "203.0.113.26";
+
+    for (let index = 0; index < 5; index += 1) {
+      const response = await route(unauthorizedState(address), h.env, h.deps);
+      expect(response.status).toBe(401);
+    }
+
+    expect((await h.kv.list({ prefix: "ratelimit:" })).keys).toHaveLength(0);
+    // 爆破锁定仍然有效，但计数落在独立前缀上，且写次数被策略上限卡住
+    expect((await h.kv.list({ prefix: AUTH_FAILURE_KEY_PREFIX })).keys).toHaveLength(1);
+  });
+
+  it("通过鉴权的请求同样不写 ratelimit:*", async () => {
+    const h = createHarness();
+    const address = "203.0.113.27";
+
+    for (let index = 0; index < 5; index += 1) {
+      const response = await route(
+        apiRequest("/api/state", { headers: { "cf-connecting-ip": address } }),
+        h.env,
+        h.deps
+      );
+      expect(response.status).toBe(200);
+    }
+
+    expect((await h.kv.list({ prefix: "ratelimit:" })).keys).toHaveLength(0);
+  });
+
+  it("连续 401 超过阈值后按 IP 锁定，429 带 retry-after", async () => {
+    const h = createHarness();
+    const address = "203.0.113.28";
+
+    for (let index = 0; index < API_AUTH_FAILURE_POLICY.limit; index += 1) {
+      const response = await route(unauthorizedState(address), h.env, h.deps);
+      expect(response.status).toBe(401);
+    }
+
+    const locked = await route(unauthorizedState(address), h.env, h.deps);
+    expect(locked.status).toBe(429);
+    expect(locked.headers.get("retry-after")).toBe(
+      String(rateLimitWindow(API_AUTH_FAILURE_POLICY, NOW).retryAfterSeconds)
+    );
+  });
+
+  it("锁定只针对失败的请求：同一个 IP 用正确 token 仍然可用", async () => {
+    const h = createHarness();
+    const address = "203.0.113.29";
+
+    for (let index = 0; index < API_AUTH_FAILURE_POLICY.limit + 1; index += 1) {
+      await route(unauthorizedState(address), h.env, h.deps);
+    }
+
+    const ok = await route(apiRequest("/api/state", { headers: { "cf-connecting-ip": address } }), h.env, h.deps);
+    expect(ok.status).toBe(200);
   });
 });

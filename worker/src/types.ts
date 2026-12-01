@@ -14,8 +14,21 @@ export const KEY_LOCK = "meta:refresh-lock";
 export const TTL_SNAPSHOT = 604800; // 7 天
 export const TTL_CACHE = 172800; // 48 小时
 export const TTL_UPDATE_CHECK = 21600; // 6 小时
-export const TTL_LOCK = 600; // 10 分钟
+/**
+ * 刷新锁 TTL（15 分钟）。
+ *
+ * 必须长于 `REFRESH_SOFT_DEADLINE_MS`（12 分钟）：锁 TTL 短于刷新预算时，
+ * 还在跑的刷新一定会在软截止前被磁盘上的锁过期放行，让第二个实例闯进来重写缓存。
+ */
+export const TTL_LOCK = 900;
 
+/**
+ * 「多久没成功刷新」的告警阈值：24 小时。
+ *
+ * 定时刷新每 12 小时一次，连续两轮未成功才提示，避免单次上游抖动就报陈旧。
+ * 管理端用它判断状态页是否显示陈旧告警。
+ */
+export const STATUS_STALE_AFTER_MS = 24 * 60 * 60 * 1000;
 // 业务上限
 export const MAX_SOURCES = 50;
 export const MAX_SUBSCRIPTIONS = 20;
@@ -32,6 +45,14 @@ export const MAX_PREVIEW_NODES = 500;
 export const MAX_CANVAS_NODES = 1000;
 export const MAX_USER_AGENT_LENGTH = 200;
 export const MAX_MANUAL_TEXT_BYTES = 512 * 1024;
+/**
+ * 所有手动源文本的合计上限。
+ *
+ * 源在 KV 里是**一个值**（`meta:sources`），单值上限 25 MiB；如果只约束「每源 512 KiB」
+ * 而不约束合计，50 个源加密 + base64url 之后约 34 MB，会在写入 KV 时才失败，
+ * 用户看到的是 500 而不是可读的校验错误。4 MiB 明文留足余量（密文约 5.4 MB）。
+ */
+export const MAX_TOTAL_MANUAL_TEXT_BYTES = 4 * 1024 * 1024;
 export const MAX_PARSE_ERRORS = 20;
 export const REFRESH_CONCURRENCY = 4;
 export const REFRESH_SOFT_DEADLINE_MS = 12 * 60 * 1000;
@@ -45,11 +66,15 @@ export const ON_DEMAND_SOFT_DEADLINE_MS = 20 * 1000;
 export const ON_DEMAND_CONCURRENCY = 6;
 
 /**
- * 短链码：8 字符 base64url（`[A-Za-z0-9_-]`），作为 `/s/<code>` 的路径段。
+ * 短链码长度：16 字符 base64url（96 bit 熵），作为 `/s/<code>` 的路径段。
  * 每订阅最多一条，与 token 相互独立：撤销/轮换一边不影响另一边的其他语义。
  */
-export const SHORT_CODE_LENGTH = 8;
-export const SHORT_CODE_PATTERN = /^[A-Za-z0-9_-]{8}$/;
+export const SHORT_CODE_LENGTH = 16;
+/**
+ * 读路径同时接受 8 字符与 16 字符：
+ * 8 字符是升级前签发的短码（48 bit），不做数据迁移，已发给用户的链接继续可用。
+ */
+export const SHORT_CODE_PATTERN = /^(?:[A-Za-z0-9_-]{8}|[A-Za-z0-9_-]{16})$/;
 
 export type SourceKind = "remote" | "manual";
 
@@ -211,6 +236,16 @@ export type StatusRecord = {
   lastRunAt: string;
   lastTrigger: "cron" | "manual";
   durationMs: number;
+  /**
+   * 本轮刷新是否全部成功（所有启用源 + 所有订阅）。
+   *
+   * 旧记录没有这个字段，读取侧按「未知」处理，不要当成失败。
+   */
+  ok?: boolean;
+  /** 最近一次全部成功的时间；从未成功时缺省。与 `lastRunAt`（最近一次尝试）区分开。 */
+  lastSuccessAt?: string;
+  /** 整轮刷新失败的原因（源/订阅级错误仍在下方数组里） */
+  error?: string;
   sources: SourceRefreshStatus[];
   subscriptions: SubscriptionRefreshStatus[];
 };

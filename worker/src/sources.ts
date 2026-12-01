@@ -16,6 +16,15 @@ export type RefreshSourceDeps = {
   now: () => Date;
 };
 
+/**
+ * 单次抓取的预算覆盖项。不传时保持 `safe-fetch` 的默认值（15s × 3 次尝试），
+ * 由调用方按「剩余预算」收紧：按需生成的 20 秒总预算装不下一组完整默认值。
+ */
+export type RefreshSourceOptions = {
+  timeoutMs?: number;
+  maxRetries?: number;
+};
+
 const MAX_ERROR_LENGTH = 200;
 
 // 去掉 URL 的 query 与 userinfo，并截断长度，避免把敏感信息写入状态记录
@@ -56,13 +65,16 @@ function extractUserInfo(headers: Record<string, string>): SubscriptionResponseI
 
 export async function refreshSource(
   source: SourceDto,
-  deps: RefreshSourceDeps
+  deps: RefreshSourceDeps,
+  options: RefreshSourceOptions = {}
 ): Promise<RefreshSourceResult> {
   if (source.kind === "remote") {
     let result: Awaited<ReturnType<typeof fetchText>>;
     try {
       result = await deps.fetchText(source.url ?? "", {
         userAgent: source.userAgent ?? deps.defaultUserAgent,
+        ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+        ...(options.maxRetries !== undefined ? { maxRetries: options.maxRetries } : {}),
       });
     } catch (err) {
       if (

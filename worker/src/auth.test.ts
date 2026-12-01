@@ -39,6 +39,28 @@ describe("requireAdmin", () => {
     ).resolves.toBeUndefined();
   });
 
+  it("accepts any value when ADMIN_TOKEN lists several (rotation window)", async () => {
+    // 逗号与空白两种分隔都要认：环境变量里换行最常见
+    for (const raw of ["new-token, old-token", "new-token\nold-token", "new-token  old-token"]) {
+      await expect(
+        requireAdmin(request({ authorization: "Bearer new-token" }), env(raw))
+      ).resolves.toBeUndefined();
+      await expect(
+        requireAdmin(request({ authorization: "Bearer old-token" }), env(raw))
+      ).resolves.toBeUndefined();
+    }
+  });
+
+  it("rejects a token that matches none of the listed values", async () => {
+    await expect(
+      requireAdmin(request({ authorization: "Bearer stale-token" }), env("new-token, old-token"))
+    ).rejects.toMatchObject({ status: 401, code: "UNAUTHORIZED" });
+    // 只匹配一部分也不是「前缀匹配」：必须整串相等
+    await expect(
+      requireAdmin(request({ authorization: "Bearer new" }), env("new-token, old-token"))
+    ).rejects.toMatchObject({ status: 401, code: "UNAUTHORIZED" });
+  });
+
   it("fails closed when ADMIN_TOKEN is missing or empty", async () => {
     await expect(requireAdmin(request(), env(undefined))).rejects.toMatchObject({
       status: 503,

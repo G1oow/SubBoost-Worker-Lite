@@ -7,6 +7,8 @@ interface KVNamespace {
   get(key: string, type: "json"): Promise<unknown>;
   // 批量读：一次操作返回多个 key，未命中的 key 值为 null（Workers 上限 100 个 key）
   get(keys: string[], type: "json"): Promise<Map<string, unknown>>;
+  // 批量读的 text 形态：快照与缓存的记录是密文，只能按 text 取回再本地解密
+  get(keys: string[], type: "text"): Promise<Map<string, string | null>>;
   put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
   delete(key: string): Promise<void>;
   list(options?: { prefix?: string }): Promise<{
@@ -43,4 +45,9 @@ interface Env {
   AGE_RECIPIENT?: string;
   // var：设为 1/true 时只输出 age 密文，明文入口与一键导入一律 403
   AGE_ONLY?: string;
+  // binding：Workers 原生 Rate Limiting（见 wrangler.jsonc 的 ratelimits）。
+  // 可选：本地 wrangler dev、浏览器内演示后端都可能没有它，调用方必须优雅降级而不是 500。
+  RATE_LIMITER?: {
+    limit(options: { key: string }): Promise<{ success: boolean }>;
+  };
 }

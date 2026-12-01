@@ -1,8 +1,8 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { buildDefaultUserConfig } from "@subboost/core/config/defaults";
-import { createStore, shortCodeKey, snapshotKey, tokenIndexKey } from "./store";
+import { cacheKey, createStore, shortCodeKey, snapshotKey, tokenIndexKey } from "./store";
 import { MemoryKV } from "./test-utils/memory-kv";
-import { KEY_SOURCES, TTL_CACHE, TTL_LOCK, TTL_SNAPSHOT } from "./types";
+import { KEY_SOURCES, TTL_CACHE, TTL_LOCK, TTL_SNAPSHOT, type SnapshotRecord } from "./types";
 
 const ENCRYPTION_KEY = "unit-test-encryption-key-0123456789";
 
@@ -10,6 +10,26 @@ function createEnv(): { env: Env; kv: MemoryKV } {
   const kv = new MemoryKV();
   const env = { SUBBOOST_KV: kv as unknown as KVNamespace, ENCRYPTION_KEY } as unknown as Env;
   return { env, kv };
+}
+
+/** 测试节点：只用保留地址与占位凭据 */
+function demoSnapshot(sourceId: string): SnapshotRecord {
+  return {
+    sourceId,
+    nodes: [
+      {
+        name: "演示节点",
+        type: "ss",
+        server: "192.0.2.1",
+        port: 8388,
+        cipher: "aes-256-gcm",
+        password: "<password>",
+      },
+    ],
+    nodeCount: 1,
+    fetchedAt: "2026-10-12T00:00:00.000Z",
+    parseErrors: [],
+  };
 }
 
 describe("createStore sources", () => {
@@ -30,7 +50,7 @@ describe("createStore sources", () => {
 
     const raw = JSON.parse(kv.raw(KEY_SOURCES) as string) as Array<{ payloadEnc: string }>;
     expect(raw).toHaveLength(1);
-    expect(raw[0].payloadEnc.startsWith("v1:")).toBe(true);
+    expect(raw[0].payloadEnc.startsWith("v2:")).toBe(true);
     expect(raw[0].payloadEnc).not.toContain("example.com");
 
     const listed = await store.listSources();
@@ -127,7 +147,7 @@ describe("createStore subscriptions", () => {
 
     const storedRaw = JSON.parse(kv.raw("meta:subs") as string) as Array<{ tokenHash: string; tokenEnc: string }>;
     expect(storedRaw).toHaveLength(1);
-    expect(storedRaw[0].tokenEnc.startsWith("v1:")).toBe(true);
+    expect(storedRaw[0].tokenEnc.startsWith("v2:")).toBe(true);
     expect(kv.has(tokenIndexKey(storedRaw[0].tokenHash))).toBe(true);
 
     const found = await store.findSubscriptionByToken(token);
@@ -178,7 +198,7 @@ describe("createStore subscriptions", () => {
     const origin = "https://worker.example.com";
 
     const first = await store.createShortLink(dto.id, origin);
-    expect(first?.shortLink).toMatch(/^https:\/\/worker\.example\.com\/s\/[A-Za-z0-9_-]{8}$/);
+    expect(first?.shortLink).toMatch(/^https:\/\/worker\.example\.com\/s\/[A-Za-z0-9_-]{16}$/);
     const code = (first?.shortLink as string).split("/s/").pop() as string;
     expect(kv.raw(shortCodeKey(code))).toBe(dto.id);
     await expect(store.findSubscriptionByShortCode(code)).resolves.toMatchObject({ id: dto.id });
@@ -232,6 +252,126 @@ describe("createStore subscriptions", () => {
     await expect(store.findSubscriptionByShortCode("../../etc/passwd")).resolves.toBeNull();
     await expect(store.findSubscriptionByShortCode("short")).resolves.toBeNull();
     expect(kv.operationCount).toBe(before);
+  });
+
+  it("still resolves short codes issued before the upgrade (8 characters)", async () => {
+    const { dto } = await store.createSubscription({ name: "default", sourceIds: [] });
+    // 模拟存量记录：升级前签发的短码是 8 字符
+    const legacyCode = "LegacyCd";
+    const raw = JSON.parse(kv.raw("meta:subs") as string) as Array<Record<string, unknown>>;
+    raw[0].shortCode = legacyCode;
+    await kv.put("meta:subs", JSON.stringify(raw));
+    await kv.put(shortCodeKey(legacyCode), dto.id);
+
+    await expect(store.findSubscriptionByShortCode(legacyCode)).resolves.toMatchObject({ id: dto.id });
+    // 从未签发过的中间长度不接受，免得把任意路径段当成短码去读 KV
+    await expect(store.findSubscriptionByShortCode("LegacyCdE")).resolves.toBeNull();
+  });
+
+});
+
+describe("createStore 快照与缓存的静态加密", () => {
+  let kv: MemoryKV;
+  let store: ReturnType<typeof createStore>;
+
+  beforeEach(() => {
+    const created = createEnv();
+    kv = created.kv;
+    store = createStore(created.env);
+  });
+
+  it("encrypts snapshots at rest and returns the same record on read", async () => {
+    const record = demoSnapshot("s1");
+    await store.putSnapshot(record);
+
+    const raw = kv.raw(snapshotKey("s1")) as string;
+    expect(raw.startsWith("v2:")).toBe(true);
+    // 与源 payload 同一威胁模型：KV 里不得留明文 server / 密码
+    expect(raw).not.toContain("192.0.2.1");
+    expect(raw).not.toContain("<password>");
+
+    await expect(store.getSnapshot("s1")).resolves.toEqual(record);
+  });
+
+  it("encrypts the subscription cache at rest", async () => {
+    const record = {
+      subscriptionId: "sub1",
+      yaml: "proxies:\n  - name: 演示节点\n    server: 192.0.2.1\n    port: 8388\n    password: <password>\n",
+      nodeCount: 1,
+      generatedAt: "2026-10-12T00:00:00.000Z",
+      configHash: "h",
+    };
+    await store.putCache(record);
+
+    const raw = kv.raw(cacheKey("sub1")) as string;
+    expect(raw.startsWith("v2:")).toBe(true);
+    expect(raw).not.toContain("192.0.2.1");
+    expect(raw).not.toContain("<password>");
+
+    await expect(store.getCache("sub1")).resolves.toEqual(record);
+  });
+
+  it("treats plaintext records written before the upgrade as a miss", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    await kv.put(snapshotKey("s1"), JSON.stringify(demoSnapshot("s1")));
+    await kv.put(
+      cacheKey("sub1"),
+      JSON.stringify({
+        subscriptionId: "sub1",
+        yaml: "proxies: []",
+        nodeCount: 0,
+        generatedAt: "2026-10-12T00:00:00.000Z",
+        configHash: "h",
+      })
+    );
+
+    // 解不出来就当未命中：调用方会重新抓取 / 重新生成，订阅不会 500
+    await expect(store.getSnapshot("s1")).resolves.toBeNull();
+    await expect(store.getCache("sub1")).resolves.toBeNull();
+    await expect(store.getSnapshots(["s1", "missing"])).resolves.toEqual([null, null]);
+    // 同一条记录只记一次日志，热路径不刷屏
+    expect(warn).toHaveBeenCalledTimes(2);
+    warn.mockRestore();
+  });
+
+  it("reads many snapshots with a single bulk KV operation", async () => {
+    for (const id of ["s1", "s2", "s3"]) await store.putSnapshot(demoSnapshot(id));
+
+    const before = kv.operationCount;
+    const snapshots = await store.getSnapshots(["s1", "s2", "s3", "missing"]);
+
+    // 加密后仍是「一次批量读 + 本地解密」，不能退化成 N 次往返
+    expect(kv.operationCount - before).toBe(1);
+    expect(snapshots.map((item) => item?.sourceId ?? null)).toEqual(["s1", "s2", "s3", null]);
+  });
+});
+
+describe("createStore 密钥轮换", () => {
+  it("reads data written with the previous key while both keys are configured", async () => {
+    const kv = new MemoryKV();
+    const previousKey = "test-fixture-previous-key";
+    const currentKey = "test-fixture-current-key";
+    const namespace = kv as unknown as KVNamespace;
+    const writer = createStore({ SUBBOOST_KV: namespace, ENCRYPTION_KEY: previousKey } as unknown as Env);
+    // 新密钥在前、旧密钥在后：新写入用新密钥，存量数据仍按 key id 选回旧密钥
+    const rotated = createStore({
+      SUBBOOST_KV: namespace,
+      ENCRYPTION_KEY: `${currentKey}, ${previousKey}`,
+    } as unknown as Env);
+
+    const [source] = await writer.saveSources([
+      { name: "m", kind: "manual", manualText: "ss://example" },
+    ]);
+    await writer.putSnapshot(demoSnapshot(source.id));
+
+    await expect(rotated.listSources()).resolves.toMatchObject([{ manualText: "ss://example" }]);
+    await expect(rotated.getSnapshot(source.id)).resolves.toEqual(demoSnapshot(source.id));
+
+    await rotated.putSnapshot(demoSnapshot("s2"));
+    const keyIds = new Set(
+      [snapshotKey(source.id), snapshotKey("s2")].map((key) => (kv.raw(key) as string).split(":")[1])
+    );
+    expect(keyIds.size).toBe(2);
   });
 });
 
