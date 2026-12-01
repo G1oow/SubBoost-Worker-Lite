@@ -72,6 +72,19 @@ export function decodeBase64(str: string): string {
 }
 
 /**
+ * 解码 Base64 为字节（支持标准和 URL-safe 格式）
+ *
+ * 与 `decodeBase64` 的区别是不做 UTF-8 解码，用于处理二进制内容（例如证书 DER）。
+ */
+export function decodeBase64Bytes(str: string): Uint8Array {
+  try {
+    return base64ToBytes(normalizeBase64(str));
+  } catch {
+    throw new Error("无效的 Base64 编码");
+  }
+}
+
+/**
  * 安全解码 Base64（不抛出异常）
  */
 export function safeDecodeBase64(str: string): string | null {

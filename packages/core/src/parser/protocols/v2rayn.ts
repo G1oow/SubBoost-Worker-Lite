@@ -12,6 +12,7 @@
 import type { ParsedNode } from "@subboost/core/types/node";
 import { decodeBase64 } from "../base64";
 import { parseJsonObject } from "../json-utils";
+import { leafCertificateSha256Hex } from "../pem-certificate";
 import { parseHysteria2 } from "./hysteria2";
 
 const SCHEME = "v2rayn://";
@@ -92,8 +93,12 @@ function buildHysteria2Link(item: Record<string, unknown>): string {
   const alpn = pickString(item.Alpn);
   if (alpn) params.set("alpn", alpn);
 
-  // CertSha 是证书 pin（pinSHA256），Fingerprint 是客户端 TLS 指纹
-  const certSha = pickString(item.CertSha);
+  // `CertSha` 是证书 pin（pinSHA256），`Fingerprint` 是客户端 TLS 指纹。
+  // `Cert` 是完整的 PEM 证书（v2rayN 从服务端取到后存库的形态），分享链接没有承载整段
+  // PEM 的字段，只能折算成叶子证书的 SHA-256 指纹 —— v2rayN 自己导出链接时也是这么做的
+  // （`CertPemManager.GetLeafCertSha256Thumbprint`）。不折算就会掉证书，客户端只能勾
+  // 「允许不安全」才连得上。
+  const certSha = pickString(item.CertSha) || leafCertificateSha256Hex(pickString(item.Cert)) || "";
   const fingerprint = pickString(item.Fingerprint);
   if (certSha) params.set("pinSHA256", certSha);
   else if (fingerprint) params.set("fp", fingerprint);

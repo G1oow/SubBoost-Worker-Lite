@@ -2,6 +2,19 @@ import { describe, expect, it } from "vitest";
 import { parseNodeLink } from "../parse-node-link";
 import { formatParseSegmentError, parseSubscriptionContentByRegistry } from "../content-parsers";
 import { parseV2rayNShareLink } from "./v2rayn";
+import { buildNodeShareLink } from "../../subscription/share-links";
+
+/**
+ * 固定的 DER 字节串（不是真证书，只用来固定 base64 → 指纹这段折算结果）；
+ * 真实 X.509 证书的指纹计算见 `../pem-certificate.test.ts`。
+ */
+const DEMO_CERT_BODY = [
+  "CzBVep/E6Q4zWH2ix+wRNluApcrvFDleg6jN8hc8YYar0PUaP2SJrtP4HUJnjLHW",
+  "+yBFao+02f4jSG2St9wBJktwlbrfBClOc5i94gcsUXabwOUKL1R5nsPoDTJXfKHG",
+  "6xA1Wn+kye4TOF2Cp8zxFjtgharP9Bk+Y4it0vccQWaLsNX6H0RpjrPY/SJHbJG2",
+  "2wAlSm+Uud4DKE1yl7zhBitQdZq/5AkuU3idwucMMVZ7oMXq",
+];
+const DEMO_CERT_SHA256 = "2f76a7e4b230918b173bb7dbeeaae62c12b1e3264f677d6512c928d13c22da04";
 
 function toUrlSafeBase64(value: string): string {
   return Buffer.from(value, "utf8")
@@ -102,6 +115,60 @@ describe("parseV2rayNShareLink", () => {
       port: 443,
       sni: "2001:db8::1",
       fingerprint: "demo-cert-sha",
+    });
+  });
+  // 服务端证书被 v2rayN 存成完整 PEM（`Cert`）时，中转后必须仍然带得走指纹，
+  // 否则客户端只剩裸 TLS，只能勾「允许不安全」才连得上。
+  describe("inline PEM certificates", () => {
+    const pem = `-----BEGIN CERTIFICATE-----\n${DEMO_CERT_BODY.join("\n")}\n-----END CERTIFICATE-----\n`;
+
+    function certLink(overrides: Record<string, unknown> = {}): string {
+      return buildShareLink("hysteria2", {
+        ConfigType: 7,
+        Remarks: "演示 hy2 证书",
+        Address: "203.0.113.11",
+        Port: 8882,
+        Password: "demo-password",
+        Sni: "addons.example.com",
+        AllowInsecure: "false",
+        Cert: pem,
+        ProtoExtraObj: { Ports: "50000-51000", HopInterval: "30s" },
+        ...overrides,
+      });
+    }
+
+    it("derives the certificate pin from the leaf certificate", () => {
+      const node = parseNodeLink(certLink());
+
+      expect(node).toMatchObject({
+        name: "演示 hy2 证书",
+        type: "hysteria2",
+        server: "203.0.113.11",
+        port: 8882,
+        sni: "addons.example.com",
+        fingerprint: DEMO_CERT_SHA256,
+        ports: "50000-51000",
+        "hop-interval": 30,
+      });
+      // 有证书指纹就不该退化成「跳过证书校验」
+      expect(node).not.toHaveProperty("skip-cert-verify");
+    });
+
+    it("carries the derived pin into the Base64 share-link output", () => {
+      const link = buildNodeShareLink(parseNodeLink(certLink()));
+      expect(link).not.toBeNull();
+      const query = new URLSearchParams(String(link).split("?")[1]?.split("#")[0] ?? "");
+      expect(query.get("pinSHA256")).toBe(DEMO_CERT_SHA256);
+      expect(query.has("insecure")).toBe(false);
+    });
+
+    it("keeps an explicit CertSha and ignores an unusable Cert", () => {
+      expect(parseNodeLink(certLink({ CertSha: "A".repeat(64) }))).toMatchObject({
+        fingerprint: "A".repeat(64),
+      });
+      expect(parseNodeLink(certLink({ Cert: "-----BEGIN CERTIFICATE-----\nbroken\n-----END CERTIFICATE-----" }))).not.toHaveProperty(
+        "fingerprint"
+      );
     });
   });
 
