@@ -37,6 +37,21 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.9.3",
+    date: "2026-12-01",
+    title: "中转 Hysteria2 节点不再丢内联证书",
+    sections: [
+      {
+        label: "修复",
+        items: [
+          "v2rayN 内部分享链接（`v2rayn://`）里的 `Cert` 字段（完整 PEM 证书）此前被丢弃，中转后客户端只剩裸 TLS，必须勾「允许不安全」才连得上；现在会折算成叶子证书的 SHA-256 指纹写入 `pinSHA256`，与 v2rayN 自己导出链接的行为一致。",
+          "显式给了 `CertSha` 时仍然以它为准；`Cert` 内容无法解析时不写指纹，不会写出一个错的 pin 让客户端连不上。",
+          "v2rayN 把 `HopInterval` 存成带单位的字符串（如 `30s`）时，端口跳跃间隔不再被丢弃（mihomo 的 `hop-interval` 只认秒数）。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.9.2",
     date: "2026-12-01",
     title: "Base64 订阅补齐 Hysteria2 的端口跳跃与证书指纹",
