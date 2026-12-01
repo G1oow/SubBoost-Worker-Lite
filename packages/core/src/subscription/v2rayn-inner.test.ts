@@ -159,14 +159,17 @@ describe("buildV2rayNInnerSubscription", () => {
   it("mixes inner links with standard links and base64-encodes the body", () => {
     const nodes = [
       fullNode(),
+      // socks5 没有 v2rayN 内部格式：回落标准链接，但必须留在原来的位置
+      { name: "演示 socks5", type: "socks5", server: "198.51.100.12", port: 1080, username: "demo-user", password: "demo-socks-secret" },
       { name: "演示 vmess", type: "vmess", server: "198.51.100.10", port: 443, uuid: "demo-uuid", cipher: "auto" },
       { name: "演示 wireguard", type: "wireguard", server: "198.51.100.11", port: 51820 },
     ] as unknown as ParsedNode[];
 
     const result = buildV2rayNInnerSubscription(nodes);
-    expect(result.links).toHaveLength(2);
+    expect(result.links).toHaveLength(3);
     expect(result.links[0].startsWith("v2rayn://hysteria2/")).toBe(true);
-    expect(result.links[1].startsWith("vmess://")).toBe(true);
+    expect(result.links[1].startsWith("socks://")).toBe(true);
+    expect(result.links[2].startsWith("vmess://")).toBe(true);
     expect(result.skipped).toBe(1);
 
     const body = Buffer.from(result.body, "base64").toString("utf8");
