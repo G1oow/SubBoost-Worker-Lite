@@ -87,7 +87,7 @@ describe("router auth", () => {
     const response = await route(apiRequest("/api/state"), h.env, h.deps);
     expect(response.status).toBe(200);
     const body = (await response.json()) as Record<string, unknown>;
-    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.10.0" });
+    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.11.0" });
     expect(body.configIsDefault).toBe(true);
     expect(body.status).toBeNull();
     expect(body.statusStaleAfterMs).toBe(24 * 60 * 60 * 1000);
@@ -983,6 +983,47 @@ describe("router short links", () => {
     expect(stillWorks.status).toBe(200);
   });
 
+  it("rotates the short link and stops serving the old code", async () => {
+    const h = createHarness();
+    const { dto, token } = await createSubscription(h);
+    const oldCode = shortCodeOf(await createShortLink(h, dto.id));
+
+    const rotated = await route(
+      apiRequest(`/api/subscriptions/${dto.id}/short-link/rotate`, { method: "POST" }),
+      h.env,
+      h.deps
+    );
+    expect(rotated.status).toBe(200);
+    const body = (await rotated.json()) as { subscription: { shortLink?: string } };
+    const newCode = shortCodeOf(body.subscription.shortLink as string);
+    expect(newCode).not.toBe(oldCode);
+    expect(body.subscription.shortLink).toMatch(
+      /^https:\/\/worker\.example\.com\/s\/[A-Za-z0-9_-]{16}$/
+    );
+
+    // 旧码立即失效，新码照常输出，token 链接全程不变
+    const oldGone = await route(
+      new Request(`https://worker.example.com/s/${oldCode}`),
+      h.env,
+      h.deps
+    );
+    expect(oldGone.status).toBe(404);
+
+    const newWorks = await route(
+      new Request(`https://worker.example.com/s/${newCode}`),
+      h.env,
+      h.deps
+    );
+    expect(newWorks.status).toBe(200);
+
+    const stillWorks = await route(
+      new Request(`https://worker.example.com/sub/${token}`),
+      h.env,
+      h.deps
+    );
+    expect(stillWorks.status).toBe(200);
+  });
+
   it("drops the short link when the token is rotated", async () => {
     const h = createHarness();
     const { dto } = await createSubscription(h);
@@ -1012,6 +1053,14 @@ describe("router short links", () => {
       expect(response.status).toBe(404);
       expect(await response.json()).toMatchObject({ code: "NOT_FOUND" });
     }
+
+    const rotated = await route(
+      apiRequest("/api/subscriptions/missing/short-link/rotate", { method: "POST" }),
+      h.env,
+      h.deps
+    );
+    expect(rotated.status).toBe(404);
+    expect(await rotated.json()).toMatchObject({ code: "NOT_FOUND" });
   });
 });
 

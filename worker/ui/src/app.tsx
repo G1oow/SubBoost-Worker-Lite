@@ -488,6 +488,24 @@ export function App() {
     );
   };
 
+  /** 轮换短链：旧短码立即失效，token 链接不变；弹窗与列表按 id 替换该项 */
+  const handleRotateShortLink = async (id: string) => {
+    const result = await client.send<SubscriptionResponse>(
+      "POST",
+      `/api/subscriptions/${encodeURIComponent(id)}/short-link/rotate`
+    );
+    setState((current) =>
+      current
+        ? {
+            ...current,
+            subscriptions: current.subscriptions.map((item) =>
+              item.id === id ? result.subscription : item
+            ),
+          }
+        : current
+    );
+  };
+
   const handleDeleteSubscription = async (id: string) => {
     await client.send<void>("DELETE", `/api/subscriptions/${encodeURIComponent(id)}`);
     setState((current) =>
@@ -600,6 +618,7 @@ export function App() {
                 onRotate={handleRotateSubscription}
                 onCreateShortLink={handleCreateShortLink}
                 onRevokeShortLink={handleRevokeShortLink}
+                onRotateShortLink={handleRotateShortLink}
                 onDelete={handleDeleteSubscription}
               />
             ) : null}

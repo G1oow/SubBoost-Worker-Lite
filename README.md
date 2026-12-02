@@ -16,7 +16,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Cloudflare%20Workers%20%2B%20KV-4B5563?style=flat-square" alt="平台：Cloudflare Workers + KV">
-  <img src="https://img.shields.io/badge/version-1.10.0-F59E0B?style=flat-square" alt="Version 1.10.0">
+  <img src="https://img.shields.io/badge/version-1.11.0-F59E0B?style=flat-square" alt="Version 1.11.0">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-22C55E?style=flat-square" alt="License: AGPL-3.0-only"></a>
   <img src="https://img.shields.io/badge/Node-%3E%3D22.23.4-3776AB?style=flat-square" alt="Node 版本要求">
 </p>
@@ -168,7 +168,7 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'
 | `GET /sub/<token>?format=age` | age v1 二进制密文（`application/octet-stream`） | 离线加密分发 |
 | `GET /sub/<token>?format=age-armor` | age v1 ASCII armor 文本 | 邮件 / 剪贴板传输密文 |
 | `GET /sub/<token>?target=<app>` | 浏览器返回导入落地页；客户端 / `curl` 返回 `302` 深链 | 跨设备快速拉起客户端 |
-| `GET /s/<code>` | 与原链接输出一致，可随时撤销且不影响原链接 | 扫码或分享短链接 |
+| `GET /s/<code>` | 与原链接输出一致，可随时取消或轮换，且不影响原链接 | 扫码或分享短链接 |
 
 ### 客户端深链导入
 

@@ -594,6 +594,17 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
     return json({ subscription });
   }
 
+  // 轮换短链：签发新短码并作废旧码，token 链接不变；每次调用都换新码，与 POST /short-link 的幂等语义不同
+  const shortRotateMatch = /^\/api\/subscriptions\/([^/]+)\/short-link\/rotate$/.exec(path);
+  if (shortRotateMatch && method === "POST") {
+    const subscription = await store.rotateShortLink(
+      decodeURIComponent(shortRotateMatch[1]),
+      url.origin
+    );
+    if (!subscription) throw new ApiError(404, "NOT_FOUND", "订阅不存在");
+    return json({ subscription });
+  }
+
   // 短链：每条订阅最多一条，重复生成幂等（返回同一个码），DELETE 为撤销
   const shortLinkMatch = /^\/api\/subscriptions\/([^/]+)\/short-link$/.exec(path);
   if (shortLinkMatch && (method === "POST" || method === "DELETE")) {

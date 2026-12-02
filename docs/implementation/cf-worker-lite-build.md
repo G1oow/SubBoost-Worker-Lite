@@ -706,6 +706,7 @@ export async function requireAdmin(request: Request, env: Env): Promise<void>;
 | POST | `/api/subscriptions/:id/rotate` | 是 | 无 | `200 { subscription }` |
 | POST | `/api/subscriptions/:id/short-link` | 是 | 无 | `200 { subscription }`（`shortLink` = `<origin>/s/<16 位 base64url>`）；已有短链时幂等返回同一条；订阅不存在 `404 NOT_FOUND` |
 | DELETE | `/api/subscriptions/:id/short-link` | 是 | 无 | `200 { subscription }`（无 `shortLink`）；本来没有短链也返回成功；订阅不存在 `404 NOT_FOUND` |
+| POST | `/api/subscriptions/:id/short-link/rotate` | 是 | 无 | `200 { subscription }`（`shortLink` 换成新的 16 位短码，旧码立即失效，token 链接不变）；每次调用都换新码，与 `POST /short-link` 的幂等语义不同；订阅不存在 `404 NOT_FOUND` |
 | GET | `/api/sources/:id/nodes` | 是 | 无 | `200 { source, fetchedAt, nodeCount, renamedCount, nodes, parseErrors }`；手动源无快照时即时解析 `manualText`；源不存在 `404` |
 | POST | `/api/nodes/parse` | 是 | `{ text, renames? }`，上限 1 MiB | `200 { nodes, totalParsed, totalFailed, errors }`；空文本返回空列表 |
 | GET | `/api/dashboard` | 是 | 无 | `200 DashboardStats`（源/订阅计数、节点总数、协议分布、逐源健康、最近刷新摘要、提醒） |
@@ -719,7 +720,7 @@ export async function requireAdmin(request: Request, env: Env): Promise<void>;
 
 `/sub/*` 的非 200 响应体一律为纯文本（`Not found`、`No nodes available`、`Internal error`），不使用 JSON 错误体；`/api/*` 的错误一律为 JSON 错误体。
 
-**订阅短链（`shortCode`）**：每条订阅最多一条，`StoredSubscription.shortCode` 为 16 字符 base64url（12 随机字节，96 bit 熵；早期签发的是 8 字符 48 bit，读路径仍接受，不做强制迁移），索引 `short:<code>` -> `subscriptionId`。`findSubscriptionByShortCode` 命中索引后还要与订阅记录里的 `shortCode` 双条件对齐，残留索引不会复活已撤销的短链。短码不加密（是随机生成的公开定位符，不是秘密材料）。撤销（`DELETE` 短链）、删除订阅、轮换 token 都会清掉短码与索引；轮换连带撤销是刻意的，否则「旧链接立即失效」对已泄露的短链不成立。`/s/*` 必须列入 `wrangler.jsonc` 的 `assets.run_worker_first`，否则会被 SPA 回退成 `index.html`。
+**订阅短链（`shortCode`）**：每条订阅最多一条，`StoredSubscription.shortCode` 为 16 字符 base64url（12 随机字节，96 bit 熵；早期签发的是 8 字符 48 bit，读路径仍接受，不做强制迁移），索引 `short:<code>` -> `subscriptionId`。`findSubscriptionByShortCode` 命中索引后还要与订阅记录里的 `shortCode` 双条件对齐，残留索引不会复活已撤销的短链。短码不加密（是随机生成的公开定位符，不是秘密材料）。撤销（`DELETE` 短链）、删除订阅、轮换 token 都会清掉短码与索引；轮换连带撤销是刻意的，否则「旧链接立即失效」对已泄露的短链不成立。轮换短链（`POST /api/subscriptions/:id/short-link/rotate`）只换短码：先占新索引、再写订阅记录、最后删旧索引，token 链接与缓存都不变，旧码立即失效。`/s/*` 必须列入 `wrangler.jsonc` 的 `assets.run_worker_first`，否则会被 SPA 回退成 `index.html`。
 
 `app.version` 取 `worker/package.json` 的 `version`，通过 Vite/wrangler 构建时的 `import pkg from "../package.json"` 读取（`resolveJsonModule` 已在基线 tsconfig 开启）。
 

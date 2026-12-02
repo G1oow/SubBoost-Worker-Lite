@@ -496,6 +496,43 @@ export function createStore(env: Env) {
   }
 
   /**
+   * 轮换短链：作废旧短码并签发新短码，token 链接保持不变。
+   *
+   * 与 createShortLink 的幂等语义不同，每次调用都换新码——短链外泄后只需要换分享入口，
+   * 已导入的客户端仍可继续用原 token 链接。
+   */
+  async function rotateShortLink(id: string, origin: string): Promise<SubscriptionDto | null> {
+    requireEncryptionKeys(env);
+    const subs = await listStoredSubscriptions();
+    const index = subs.findIndex((item) => item.id === id);
+    if (index < 0) return null;
+
+    const previous = subs[index];
+    const previousCode = previous.shortCode;
+
+    let code = "";
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const candidate = generateShortCode();
+      if (await kv.get(shortCodeKey(candidate), "text")) continue;
+      code = candidate;
+      break;
+    }
+    if (!code) throw new ApiError(500, "INTERNAL_ERROR", "短链生成失败，请重试");
+
+    // 先占新索引再写订阅记录：中途失败时记录里仍是旧短码，旧短链继续可用。
+    await kv.put(shortCodeKey(code), previous.id);
+    const updated: StoredSubscription = {
+      ...previous,
+      shortCode: code,
+      updatedAt: new Date().toISOString(),
+    };
+    subs[index] = updated;
+    await writeSubscriptions(subs);
+    if (previousCode && previousCode !== code) await kv.delete(shortCodeKey(previousCode));
+    return toSubscriptionDto(updated, origin);
+  }
+
+  /**
    * 按短码解析订阅。索引命中后还要与订阅记录里的 shortCode 对齐，
    * 这样残留索引（例如撤销时的写失败）不会把已经撤销的短链复活。
    */
@@ -642,6 +679,7 @@ export function createStore(env: Env) {
     findSubscriptionByToken,
     createShortLink,
     revokeShortLink,
+    rotateShortLink,
     findSubscriptionByShortCode,
     getConfig,
     putConfig,
