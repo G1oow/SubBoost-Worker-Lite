@@ -8,9 +8,7 @@ import {
   Plus,
   QrCode,
   RefreshCw,
-  Smartphone,
   Trash2,
-  Unlink,
 } from "lucide-react";
 import { Icon } from "@subboost/ui/components/ui/icon";
 import { Badge } from "@subboost/ui/components/ui/badge";
@@ -39,9 +37,7 @@ import { cn } from "@subboost/ui/lib/utils";
 import type { AppState, ChainOption, SubscriptionDto, SubscriptionSourceMode } from "../lib/types";
 import { EMPTY_SUBSCRIPTION_NODE_NAME } from "@subboost/core/subscription/empty-subscription-node";
 import { SubscriptionAgeDialog } from "./subscription-age-dialog";
-import { SubscriptionImportDialog } from "./subscription-import-dialog";
 import { SubscriptionShareDialog } from "./subscription-share-dialog";
-import type { ShortLinkAction } from "./subscription-short-link";
 
 export type SubscriptionUpdatePatch = {
   name?: string;
@@ -127,9 +123,8 @@ export function SubscriptionsPanel({
   const [danglingCount, setDanglingCount] = React.useState(0);
   const [copiedId, setCopiedId] = React.useState<string | null>(null);
   const [sharingId, setSharingId] = React.useState<string | null>(null);
-  const [importingId, setImportingId] = React.useState<string | null>(null);
   const [ageId, setAgeId] = React.useState<string | null>(null);
-  const [shortBusy, setShortBusy] = React.useState<{ id: string; action: ShortLinkAction } | null>(null);
+  const [shortBusyId, setShortBusyId] = React.useState<string | null>(null);
   const [shortCopiedId, setShortCopiedId] = React.useState<string | null>(null);
   const [reordering, setReordering] = React.useState(false);
   const [orderedIds, setOrderedIds] = React.useState<string[] | null>(null);
@@ -158,10 +153,6 @@ export function SubscriptionsPanel({
   const sharing = React.useMemo(
     () => state.subscriptions.find((item) => item.id === sharingId) ?? null,
     [state.subscriptions, sharingId]
-  );
-  const importing = React.useMemo(
-    () => state.subscriptions.find((item) => item.id === importingId) ?? null,
-    [state.subscriptions, importingId]
   );
   const ageTarget = React.useMemo(
     () => state.subscriptions.find((item) => item.id === ageId) ?? null,
@@ -276,7 +267,7 @@ export function SubscriptionsPanel({
   /** 卡片上的「生成短链」独立入口：生成成功后 shortLink 出现在同一张卡片上 */
   const handleCreateShortLink = async (subscription: SubscriptionDto) => {
     if (!onCreateShortLink) return;
-    setShortBusy({ id: subscription.id, action: "create" });
+    setShortBusyId(subscription.id);
     try {
       await onCreateShortLink(subscription.id);
       toast({ variant: "success", title: "已生成短链" });
@@ -287,7 +278,7 @@ export function SubscriptionsPanel({
         description: err instanceof Error ? err.message : "生成短链失败",
       });
     } finally {
-      setShortBusy((current) => (current?.id === subscription.id ? null : current));
+      setShortBusyId((current) => (current === subscription.id ? null : current));
     }
   };
 
@@ -305,55 +296,6 @@ export function SubscriptionsPanel({
     );
   };
 
-  const handleRevokeShortLink = async (subscription: SubscriptionDto) => {
-    if (!onRevokeShortLink) return;
-    const confirmed = await confirmDialog({
-      title: "取消短链？",
-      description: `取消后「${subscription.name}」的短链立即失效，已导入短链的客户端需要改用原链接；原链接不受影响。`,
-      confirmText: "取消短链",
-      variant: "warning",
-    });
-    if (!confirmed) return;
-    setShortBusy({ id: subscription.id, action: "revoke" });
-    try {
-      await onRevokeShortLink(subscription.id);
-      setShortCopiedId((current) => (current === subscription.id ? null : current));
-      toast({ variant: "success", title: "已取消短链" });
-    } catch (err) {
-      toast({
-        variant: "destructive",
-        title: "取消失败",
-        description: err instanceof Error ? err.message : "取消失败",
-      });
-    } finally {
-      setShortBusy((current) => (current?.id === subscription.id ? null : current));
-    }
-  };
-
-  const handleRotateShortLink = async (subscription: SubscriptionDto) => {
-    if (!onRotateShortLink) return;
-    const confirmed = await confirmDialog({
-      title: "轮换短链？",
-      description: `轮换后「${subscription.name}」的旧短链立即失效，需要把新短链重新导入客户端；原链接不受影响。`,
-      confirmText: "轮换短链",
-      variant: "warning",
-    });
-    if (!confirmed) return;
-    setShortBusy({ id: subscription.id, action: "rotate" });
-    try {
-      await onRotateShortLink(subscription.id);
-      setShortCopiedId((current) => (current === subscription.id ? null : current));
-      toast({ variant: "success", title: "已轮换短链" });
-    } catch (err) {
-      toast({
-        variant: "destructive",
-        title: "轮换失败",
-        description: err instanceof Error ? err.message : "轮换失败",
-      });
-    } finally {
-      setShortBusy((current) => (current?.id === subscription.id ? null : current));
-    }
-  };
 
   const handleRotate = async (subscription: SubscriptionDto) => {
     const confirmed = await confirmDialog({
@@ -514,7 +456,7 @@ export function SubscriptionsPanel({
                     {/* 短链独立成一个按钮：不翻弹窗也能生成，生成后短码直接显示在这一行 */}
                     {onCreateShortLink ? (
                       subscription.shortLink ? (
-                        <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                           <span className="flex min-w-0 items-center gap-1 text-2xs text-fg-60">
                             <Icon icon={Link2} size="xs" className="shrink-0 text-fg-45" />
                             <span
@@ -524,58 +466,15 @@ export function SubscriptionsPanel({
                               短链 {subscription.shortLink}
                             </span>
                           </span>
-                          <div className="flex flex-wrap items-center gap-1">
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => handleCopyShortLink(subscription)}
-                              disabled={shortBusy?.id === subscription.id}
-                            >
-                              <Icon icon={shortCopiedId === subscription.id ? Check : Copy} />
-                              {shortCopiedId === subscription.id ? "已复制" : "复制短链"}
-                            </Button>
-                            {onRevokeShortLink ? (
-                              <LoadingButton
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => handleRevokeShortLink(subscription)}
-                                loading={
-                                  shortBusy?.id === subscription.id &&
-                                  shortBusy?.action === "revoke"
-                                }
-                                disabled={
-                                  shortBusy?.id === subscription.id &&
-                                  shortBusy?.action !== "revoke"
-                                }
-                                loadingLabel="取消中…"
-                              >
-                                <Icon icon={Unlink} />
-                                取消短链
-                              </LoadingButton>
-                            ) : null}
-                            {onRotateShortLink ? (
-                              <LoadingButton
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => handleRotateShortLink(subscription)}
-                                loading={
-                                  shortBusy?.id === subscription.id &&
-                                  shortBusy?.action === "rotate"
-                                }
-                                disabled={
-                                  shortBusy?.id === subscription.id &&
-                                  shortBusy?.action !== "rotate"
-                                }
-                                loadingLabel="轮换中…"
-                              >
-                                <Icon icon={RefreshCw} />
-                                轮换短链
-                              </LoadingButton>
-                            ) : null}
-                          </div>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => handleCopyShortLink(subscription)}
+                          >
+                            <Icon icon={shortCopiedId === subscription.id ? Check : Copy} />
+                            {shortCopiedId === subscription.id ? "已复制" : "复制短链"}
+                          </Button>
                         </div>
                       ) : (
                         <div>
@@ -584,10 +483,7 @@ export function SubscriptionsPanel({
                             variant="secondary"
                             size="sm"
                             onClick={() => handleCreateShortLink(subscription)}
-                            loading={
-                              shortBusy?.id === subscription.id &&
-                              shortBusy?.action === "create"
-                            }
+                            loading={shortBusyId === subscription.id}
                             loadingLabel="生成中…"
                           >
                             <Icon icon={Link2} />
@@ -597,15 +493,8 @@ export function SubscriptionsPanel({
                       )
                     ) : null}
                   </div>
-                  {/* 窄屏七个图标也要能换行：一键导入 / age 加密放在二维码左边 */}
+                  {/* 窄屏六个图标也要能换行：age 加密放在二维码左边 */}
                   <div className="flex shrink-0 flex-wrap items-center gap-1 self-end sm:self-auto">
-                    <IconButton
-                      label={`一键导入 ${subscription.name}`}
-                      variant="ghost"
-                      onClick={() => setImportingId(subscription.id)}
-                    >
-                      <Icon icon={Smartphone} />
-                    </IconButton>
                     <IconButton
                       label={`${subscription.name} 的 age 加密订阅`}
                       variant="ghost"
@@ -682,11 +571,6 @@ export function SubscriptionsPanel({
         age={state.capabilities?.age}
       />
 
-      <SubscriptionImportDialog
-        subscription={importing}
-        onClose={() => setImportingId(null)}
-        ageOnly={state.capabilities?.age?.only === true}
-      />
 
       <SubscriptionAgeDialog
         subscription={ageTarget}

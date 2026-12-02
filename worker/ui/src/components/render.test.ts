@@ -20,7 +20,7 @@ import { TokenGate } from "./token-gate";
 import type { AppState, DashboardStats, SourceNodesResponse } from "../lib/types";
 
 const STATE: AppState = {
-  app: { name: "SubBoost Lite", version: "1.11.0" },
+  app: { name: "SubBoost Lite", version: "1.11.1" },
   sources: [
     {
       id: "s1",
@@ -92,7 +92,7 @@ describe("admin UI rendering", () => {
       )
     );
     expect(html).toContain("SubBoost Lite");
-    expect(html).toContain("v1.11.0");
+    expect(html).toContain("v1.11.1");
     expect(html).toContain("content");
   });
 
@@ -249,6 +249,8 @@ describe("admin UI rendering", () => {
     expect(html).toContain("打开链接");
     expect(html).toContain("链接等同于访问凭据");
     expect(html).toContain("<canvas");
+    // 弹窗加宽后是左右两区：宽屏两列网格，窄屏堆叠
+    expect(html).toContain("md:grid-cols-[minmax(0,15rem)_minmax(0,1fr)]");
   });
 
   it("renders one-click import links for every supported client", () => {
@@ -325,7 +327,7 @@ describe("admin UI rendering", () => {
   });
 
 
-  it("exposes one-click import and age buttons on every subscription card", () => {
+  it("keeps only the age and share actions on every subscription card", () => {
     const html = renderToStaticMarkup(
       React.createElement(SubscriptionsPanel, {
         state: {
@@ -345,10 +347,10 @@ describe("admin UI rendering", () => {
         onDelete: noopAsync,
       })
     );
-    expect(html).toContain("一键导入 默认订阅");
     expect(html).toContain("默认订阅 的 age 加密订阅");
-    // 两个按钮都排在二维码按钮之前：DOM 顺序即视觉顺序（往二维码左边加）
-    expect(html.indexOf("一键导入 默认订阅")).toBeLessThan(html.indexOf("分享 默认订阅 二维码"));
+    // 「一键导入」已并入分享订阅弹窗，卡片上不再保留这个独立入口
+    expect(html).not.toContain("一键导入");
+    // age 按钮排在二维码按钮之前：DOM 顺序即视觉顺序（往二维码左边加）
     expect(html.indexOf("默认订阅 的 age 加密订阅")).toBeLessThan(
       html.indexOf("分享 默认订阅 二维码")
     );
@@ -463,7 +465,7 @@ describe("admin UI rendering", () => {
     expect(withoutShort).not.toContain("取消短链");
     expect(withoutShort).not.toContain("轮换短链");
 
-    // 已生成：同一条卡片上显示短码与「复制 / 取消 / 轮换」
+    // 已生成：卡片上只留短码与「复制短链」，取消 / 轮换只出现在分享弹窗里
     const withShort = renderToStaticMarkup(
       React.createElement(SubscriptionsPanel, {
         state: {
@@ -484,8 +486,8 @@ describe("admin UI rendering", () => {
     // 短链行保留完整短链的悬停提示：图标只是行首标记，文本不能被压成省略号
     expect(withShort).toContain('title="https://worker.example.com/s/abc123XY"');
     expect(withShort).toContain("复制短链");
-    expect(withShort).toContain("取消短链");
-    expect(withShort).toContain("轮换短链");
+    expect(withShort).not.toContain("取消短链");
+    expect(withShort).not.toContain("轮换短链");
     expect(withShort).not.toContain("生成短链");
 
     // 父级只给了生成入口：取消/轮换没有处理器就不渲染，避免点了没反应
