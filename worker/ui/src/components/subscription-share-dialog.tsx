@@ -24,7 +24,7 @@ import {
   AgeSection,
   ImportLinksSection,
 } from "./subscription-share-sections";
-import { ShortLinkSection } from "./subscription-short-link";
+import { ShortLinkSection, type ShortLinkAction } from "./subscription-short-link";
 
 /** 二维码留白（模块数），低于 4 会影响部分扫码器识别 */
 const QR_MARGIN_SIZE = 4;
@@ -38,13 +38,14 @@ export type SubscriptionShareContentProps = {
   onCopy?: () => void;
   onDownload?: () => void;
   onOpenLink?: () => void;
-  /** 短链生成/撤销进行中 */
-  shortBusy?: boolean;
+  /** 短链生成/取消/轮换进行中 */
+  shortBusy?: ShortLinkAction | null;
   /** 短链刚复制成功 */
   shortCopied?: boolean;
   onCreateShortLink?: () => void;
   onCopyShortLink?: () => void;
   onRevokeShortLink?: () => void;
+  onRotateShortLink?: () => void;
   /** age 加密通道能力；undefined 视为未配置，不显示加密区块 */
   age?: AgeCapabilities;
   /** 加密链接刚复制成功 */
@@ -61,11 +62,12 @@ export function SubscriptionShareContent({
   onCopy,
   onDownload,
   onOpenLink,
-  shortBusy = false,
+  shortBusy = null,
   shortCopied = false,
   onCreateShortLink,
   onCopyShortLink,
   onRevokeShortLink,
+  onRotateShortLink,
   age,
   ageCopied = false,
   onCopyAgeLink,
@@ -120,6 +122,7 @@ export function SubscriptionShareContent({
         onCreate={onCreateShortLink}
         onCopy={onCopyShortLink}
         onRevoke={onRevokeShortLink}
+        onRotate={onRotateShortLink}
       />
 
       {age?.misconfigured ? <AgeMisconfiguredNotice /> : null}
@@ -165,8 +168,10 @@ export type SubscriptionShareDialogProps = {
   onClose: () => void;
   /** 生成短链；成功后订阅数据由父级刷新，弹窗跟着重渲染 */
   onCreateShortLink?: () => Promise<void>;
-  /** 撤销短链 */
+  /** 取消短链 */
   onRevokeShortLink?: () => Promise<void>;
+  /** 轮换短链：作废旧短码并签发新短码，token 链接不变 */
+  onRotateShortLink?: () => Promise<void>;
   /** age 加密通道能力，由 /api/state 的 capabilities 传入 */
   age?: AgeCapabilities;
 };
@@ -176,13 +181,14 @@ export function SubscriptionShareDialog({
   onClose,
   onCreateShortLink,
   onRevokeShortLink,
+  onRotateShortLink,
   age,
 }: SubscriptionShareDialogProps) {
   const { toast } = useToast();
   const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
   const [copied, setCopied] = React.useState(false);
   const [downloading, setDownloading] = React.useState(false);
-  const [shortBusy, setShortBusy] = React.useState(false);
+  const [shortBusy, setShortBusy] = React.useState<ShortLinkAction | null>(null);
   const [shortCopied, setShortCopied] = React.useState(false);
   const [ageCopied, setAgeCopied] = React.useState(false);
 
@@ -190,7 +196,7 @@ export function SubscriptionShareDialog({
   React.useEffect(() => {
     setCopied(false);
     setDownloading(false);
-    setShortBusy(false);
+    setShortBusy(null);
     setShortCopied(false);
     setAgeCopied(false);
   }, [subscription?.id]);
@@ -270,7 +276,7 @@ export function SubscriptionShareDialog({
 
   const handleCreateShort = async () => {
     if (!onCreateShortLink) return;
-    setShortBusy(true);
+    setShortBusy("create");
     try {
       await onCreateShortLink();
       toast({ variant: "success", title: "已生成短链" });
@@ -281,31 +287,57 @@ export function SubscriptionShareDialog({
         description: err instanceof Error ? err.message : "生成短链失败",
       });
     } finally {
-      setShortBusy(false);
+      setShortBusy(null);
     }
   };
 
   const handleRevokeShort = async () => {
     if (!onRevokeShortLink) return;
     const confirmed = await confirmDialog({
-      title: "撤销短链？",
-      description: "撤销后短链立即失效，已导入短链的客户端需要改用原链接；原链接不受影响。",
-      confirmText: "撤销",
+      title: "取消短链？",
+      description: "取消后短链立即失效，已导入短链的客户端需要改用原链接；原链接不受影响。",
+      confirmText: "取消短链",
       variant: "warning",
     });
     if (!confirmed) return;
-    setShortBusy(true);
+    setShortBusy("revoke");
     try {
       await onRevokeShortLink();
-      toast({ variant: "success", title: "已撤销短链" });
+      setShortCopied(false);
+      toast({ variant: "success", title: "已取消短链" });
     } catch (err) {
       toast({
         variant: "destructive",
-        title: "撤销失败",
-        description: err instanceof Error ? err.message : "撤销失败",
+        title: "取消失败",
+        description: err instanceof Error ? err.message : "取消失败",
       });
     } finally {
-      setShortBusy(false);
+      setShortBusy(null);
+    }
+  };
+
+  const handleRotateShort = async () => {
+    if (!onRotateShortLink) return;
+    const confirmed = await confirmDialog({
+      title: "轮换短链？",
+      description: "轮换后旧短链立即失效，需要把新短链重新导入客户端；原 token 链接不受影响。",
+      confirmText: "轮换短链",
+      variant: "warning",
+    });
+    if (!confirmed) return;
+    setShortBusy("rotate");
+    try {
+      await onRotateShortLink();
+      setShortCopied(false);
+      toast({ variant: "success", title: "已轮换短链" });
+    } catch (err) {
+      toast({
+        variant: "destructive",
+        title: "轮换失败",
+        description: err instanceof Error ? err.message : "轮换失败",
+      });
+    } finally {
+      setShortBusy(null);
     }
   };
 
@@ -336,6 +368,7 @@ export function SubscriptionShareDialog({
             ageCopied={ageCopied}
             onCopyAgeLink={handleCopyAge}
             onRevokeShortLink={onRevokeShortLink ? handleRevokeShort : undefined}
+            onRotateShortLink={onRotateShortLink ? handleRotateShort : undefined}
           />
         ) : null}
       </DialogContent>

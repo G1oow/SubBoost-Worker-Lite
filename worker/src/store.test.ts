@@ -226,6 +226,37 @@ describe("createStore subscriptions", () => {
     await expect(store.revokeShortLink("missing", origin)).resolves.toBeNull();
   });
 
+  it("rotates the short link to a fresh code and drops the old index", async () => {
+    const { dto } = await store.createSubscription({ name: "default", sourceIds: [] });
+    const origin = "https://worker.example.com";
+    const created = await store.createShortLink(dto.id, origin);
+    const oldCode = (created?.shortLink as string).split("/s/").pop() as string;
+
+    const rotated = await store.rotateShortLink(dto.id, origin);
+    expect(rotated?.shortLink).toMatch(/^https:\/\/worker\.example\.com\/s\/[A-Za-z0-9_-]{16}$/);
+    const newCode = (rotated?.shortLink as string).split("/s/").pop() as string;
+    expect(newCode).not.toBe(oldCode);
+    // 轮换只换分享入口：token 链接必须原样保留
+    expect(rotated?.link).toBe(created?.link);
+
+    expect(kv.has(shortCodeKey(oldCode))).toBe(false);
+    await expect(store.findSubscriptionByShortCode(oldCode)).resolves.toBeNull();
+    await expect(store.findSubscriptionByShortCode(newCode)).resolves.toMatchObject({ id: dto.id });
+    await expect(store.listStoredSubscriptions()).resolves.toHaveLength(1);
+  });
+
+  it("creates a short link when rotating a subscription that has none", async () => {
+    const { dto } = await store.createSubscription({ name: "default", sourceIds: [] });
+    const rotated = await store.rotateShortLink(dto.id, "https://worker.example.com");
+    expect(rotated?.shortLink).toMatch(/^https:\/\/worker\.example\.com\/s\/[A-Za-z0-9_-]{16}$/);
+    const code = (rotated?.shortLink as string).split("/s/").pop() as string;
+    await expect(store.findSubscriptionByShortCode(code)).resolves.toMatchObject({ id: dto.id });
+  });
+
+  it("returns null when rotating the short link of an unknown subscription", async () => {
+    await expect(store.rotateShortLink("missing", "https://worker.example.com")).resolves.toBeNull();
+  });
+
   it("drops the short link when rotating the token", async () => {
     const { dto } = await store.createSubscription({ name: "default", sourceIds: [] });
     const created = await store.createShortLink(dto.id, "https://worker.example.com");

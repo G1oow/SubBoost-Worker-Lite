@@ -37,6 +37,26 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.11.0",
+    date: "2026-12-03",
+    title: "订阅短链可取消、可轮换，原链接不受影响",
+    sections: [
+      {
+        label: "新增",
+        items: [
+          "「订阅链接」卡片与「分享订阅」弹窗新增「取消短链」与「轮换短链」：轮换会立即作废旧短码并签发新短码，已用旧短链导入的客户端需要重新导入，`/sub/<token>` 原链接始终不变。",
+          "管理 API 新增 `POST /api/subscriptions/:id/short-link/rotate`：每次调用都换新码，与 `POST /short-link` 的幂等语义区分开。",
+        ],
+      },
+      {
+        label: "变更",
+        items: [
+          "短链操作文案统一为「取消短链」（此前分享弹窗里叫「撤销短链」）。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.10.0",
     date: "2026-12-02",
     title: "限流不再消耗 KV 写配额，密钥可轮换，刷新状态能看出陈旧度",

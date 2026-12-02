@@ -20,7 +20,7 @@ import { TokenGate } from "./token-gate";
 import type { AppState, DashboardStats, SourceNodesResponse } from "../lib/types";
 
 const STATE: AppState = {
-  app: { name: "SubBoost Lite", version: "1.10.0" },
+  app: { name: "SubBoost Lite", version: "1.11.0" },
   sources: [
     {
       id: "s1",
@@ -92,7 +92,7 @@ describe("admin UI rendering", () => {
       )
     );
     expect(html).toContain("SubBoost Lite");
-    expect(html).toContain("v1.10.0");
+    expect(html).toContain("v1.11.0");
     expect(html).toContain("content");
   });
 
@@ -420,7 +420,8 @@ describe("admin UI rendering", () => {
     );
     expect(withoutShort).toContain("生成短链");
     expect(withoutShort).toContain("https://worker.example.com/sub/tokenvalue");
-    expect(withoutShort).not.toContain("撤销短链");
+    expect(withoutShort).not.toContain("取消短链");
+    expect(withoutShort).not.toContain("轮换短链");
     // 未生成短链时不能出现「原始链接」这种有短链才成立的说法
     expect(withoutShort).not.toContain("原始链接");
 
@@ -433,11 +434,13 @@ describe("admin UI rendering", () => {
         onCreateShortLink: () => {},
         onCopyShortLink: () => {},
         onRevokeShortLink: () => {},
+        onRotateShortLink: () => {},
       })
     );
     expect(withShort).toContain("https://worker.example.com/s/abc123XY");
     expect(withShort).toContain("复制短链");
-    expect(withShort).toContain("撤销短链");
+    expect(withShort).toContain("取消短链");
+    expect(withShort).toContain("轮换短链");
     // 原链接仍要完整可读：已经在用的客户端还指望着它
     expect(withShort).toContain("原始链接：https://worker.example.com/sub/tokenvalue");
     expect(withShort).not.toContain("生成短链");
@@ -453,11 +456,14 @@ describe("admin UI rendering", () => {
         onDelete: noopAsync,
         onCreateShortLink: noopAsync,
         onRevokeShortLink: noopAsync,
+        onRotateShortLink: noopAsync,
       })
     );
     expect(withoutShort).toContain("生成短链");
+    expect(withoutShort).not.toContain("取消短链");
+    expect(withoutShort).not.toContain("轮换短链");
 
-    // 已生成：同一条卡片上显示短码与「复制短链」
+    // 已生成：同一条卡片上显示短码与「复制 / 取消 / 轮换」
     const withShort = renderToStaticMarkup(
       React.createElement(SubscriptionsPanel, {
         state: {
@@ -471,15 +477,37 @@ describe("admin UI rendering", () => {
         onDelete: noopAsync,
         onCreateShortLink: noopAsync,
         onRevokeShortLink: noopAsync,
+        onRotateShortLink: noopAsync,
       })
     );
     expect(withShort).toContain("短链 https://worker.example.com/s/abc123XY");
     // 短链行保留完整短链的悬停提示：图标只是行首标记，文本不能被压成省略号
     expect(withShort).toContain('title="https://worker.example.com/s/abc123XY"');
     expect(withShort).toContain("复制短链");
+    expect(withShort).toContain("取消短链");
+    expect(withShort).toContain("轮换短链");
     expect(withShort).not.toContain("生成短链");
 
-    // 父级不提供处理器时不渲染入口，避免点了没反应
+    // 父级只给了生成入口：取消/轮换没有处理器就不渲染，避免点了没反应
+    const noHandlers = renderToStaticMarkup(
+      React.createElement(SubscriptionsPanel, {
+        state: {
+          ...STATE,
+          subscriptions: [
+            { ...STATE.subscriptions[0], shortLink: "https://worker.example.com/s/abc123XY" },
+          ],
+        },
+        onCreate: noopAsync,
+        onRotate: noopAsync,
+        onDelete: noopAsync,
+        onCreateShortLink: noopAsync,
+      })
+    );
+    expect(noHandlers).toContain("复制短链");
+    expect(noHandlers).not.toContain("取消短链");
+    expect(noHandlers).not.toContain("轮换短链");
+
+    // 连生成入口都没有时，整块短链 UI 都不出现
     const noHandler = renderToStaticMarkup(
       React.createElement(SubscriptionsPanel, {
         state: STATE,

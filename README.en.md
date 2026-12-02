@@ -13,7 +13,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Cloudflare%20Workers%20%2B%20KV-4B5563?style=flat-square" alt="Platform: Cloudflare Workers + KV">
-  <img src="https://img.shields.io/badge/version-1.10.0-F59E0B?style=flat-square" alt="Version 1.10.0">
+  <img src="https://img.shields.io/badge/version-1.11.0-F59E0B?style=flat-square" alt="Version 1.11.0">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-22C55E?style=flat-square" alt="License: AGPL-3.0-only"></a>
   <img src="https://img.shields.io/badge/Node-%3E%3D22.23.4-3776AB?style=flat-square" alt="Node version requirement">
 </p>
@@ -72,7 +72,7 @@ One subscription has five access forms; `/sub/<token>` and the 16-character shor
 | `GET /sub/<token>?format=age` | age v1 binary ciphertext |
 | `GET /sub/<token>?format=age-armor` | The same ciphertext as ASCII armor text |
 | `GET /sub/<token>?target=<app>` | A clickable import page in browsers; 302 to the client deep link otherwise |
-| `GET /s/<code>` | 16-character short link (earlier 8-character codes still resolve), identical output to the original link |
+| `GET /s/<code>` | 16-character short link (earlier 8-character codes still resolve), identical output to the original link; can be cancelled or rotated without affecting it |
 
 `<app>` accepts `clash`, `mihomo`, `stash`, `shadowrocket`, `singbox`, `v2rayng` and `hiddify`:
 
