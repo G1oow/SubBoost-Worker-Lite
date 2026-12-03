@@ -33,10 +33,15 @@
   ],
   // Workers 原生限流：不占 KV 配额，是 `/api/*`、`/sub/*`、`/s/*` 的首选计数来源。
   // namespace_id 只是账号内的数字标识（不是密钥），可以进仓库；period 只允许 10 或 60 秒。
-  // 一个 binding 的 limit 对所有 key 生效，代码里用不同前缀区分用途（api: / authfail: / sub-ip:）。
-  // 本地 wrangler dev 若未提供该 binding，worker 会退回内存计数，不会 500。
+  // 一个 binding 的 limit 对它的所有 key 生效，代码里用不同前缀区分用途（api: / authfail: / sub-ip:）。
+  // **binding 的 limit/period 才是线上实际生效的额度**，代码里的策略常量只用来算 retry-after 与
+  // 无 binding 时的 KV 回退，所以两边必须一致（worker/src/rate-limit-config.test.ts 守着这条）。
+  // RATE_LIMITER_AUTH 用独立 namespace：鉴权失败要 5 次/分钟，业务配额要 60 次/分钟，
+  // 同一个 binding 只能配一组 limit，混用会让爆破配额跟着业务配额一起放松。
+  // 本地 wrangler dev 若未提供该 binding，worker 会退回 KV / 内存计数，不会 500。
   "ratelimits": [
-    { "name": "RATE_LIMITER", "namespace_id": "1001", "simple": { "limit": 60, "period": 60 } }
+    { "name": "RATE_LIMITER", "namespace_id": "1001", "simple": { "limit": 60, "period": 60 } },
+    { "name": "RATE_LIMITER_AUTH", "namespace_id": "1002", "simple": { "limit": 5, "period": 60 } }
   ],
   "triggers": { "crons": ["0 */12 * * *"] },
   // 密钥不进仓库：ADMIN_TOKEN / ENCRYPTION_KEY 必须用 `npx wrangler secret put <NAME>`
@@ -46,5 +51,8 @@
   // 预览环境不继承顶层 vars / kv_namespaces / secrets；需要可用的预览运行时，
   // 在此补充 previews.kv_namespaces（指向独立 KV）并执行 `npx wrangler preview base-config secret put <NAME>`。
   "previews": {},
-  "observability": { "enabled": true }
+  // 不记 invocation logs：管理 API 的 401/429 会被爆破尝试刷满面板，而 Worker 自己已按
+  // 「≥500 / 慢请求」输出结构化日志（worker/src/log.ts）。排查具体请求时临时改回 true 即可。
+  // 请求量与状态码分布仍由 Workers Analytics 统计，不受这里影响。
+  "observability": { "enabled": true, "logs": { "invocation_logs": false } }
 }

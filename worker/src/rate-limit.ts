@@ -1,9 +1,11 @@
 /**
  * 限流：三层实现，按代价从低到高。
  *
- * 1. Workers 原生 Rate Limiting binding（`env.RATE_LIMITER`）：分布式计数、不产生任何 KV 写入；
+ * 1. Workers 原生 Rate Limiting binding（`env.RATE_LIMITER` / `env.RATE_LIMITER_AUTH`）：
+ *    分布式计数、不产生任何 KV 写入，是线上唯一真正生效的额度来源；
  * 2. isolate 内内存计数：零 IO，但每个 isolate 各算一份，只能挡住单点高频请求；
- * 3. KV 计数：**只**用于「鉴权失败锁定」，因为它要跨 isolate 记住正在猜 token 的 IP。
+ * 3. KV 计数：**只**用于「鉴权失败锁定」，因为要跨 isolate 记住正在猜 token 的 IP，
+ *    只在没有任何 binding 的运行时（本地 `wrangler dev`、浏览器内演示后端）才走到。
  *
  * 为什么除了鉴权失败以外一律不写 KV：KV 免费额度是每天 1000 次写。
  * 未授权请求也能触发写入时，任何人发约 1000 次不带 `Authorization` 的 `GET /api/state`
@@ -21,15 +23,21 @@ export type RateLimitPolicy = {
 
 /**
  * 默认业务策略：60 秒 60 次。
- * 管理端一次交互通常 1–3 个请求，正常使用碰不到。
+ *
+ * 与 wrangler.jsonc 的 `RATE_LIMITER`（limit 60 / period 60）必须一致：有 binding 时
+ * 平台额度才是实际生效值，这里的 policy 只负责算 retry-after。守护测试见
+ * worker/src/rate-limit-config.test.ts。
  */
 export const API_RATE_LIMIT_POLICY: RateLimitPolicy = { limit: 60, windowSeconds: 60 };
 
 /**
- * 鉴权失败策略：5 分钟 10 次。
- * 这是唯一会落 KV 的计数，写次数因此被「每个 IP 每个窗口 ≤ limit 次」卡住。
+ * 鉴权失败策略：60 秒 5 次。
+ *
+ * 与 wrangler.jsonc 的 `RATE_LIMITER_AUTH`（limit 5 / period 60）必须一致，理由同上。
+ * 这里曾经写的是「5 分钟 10 次」，但 binding 的额度只由配置决定，线上实际按 60 次/分钟放行——
+ * 这次对齐后，代码、配置与锁定行为说的才是同一件事。
  */
-export const API_AUTH_FAILURE_POLICY: RateLimitPolicy = { limit: 10, windowSeconds: 300 };
+export const API_AUTH_FAILURE_POLICY: RateLimitPolicy = { limit: 5, windowSeconds: 60 };
 
 /**
  * 鉴权失败计数在 KV 里的键前缀。
@@ -46,7 +54,12 @@ export type RateLimitBinding = {
 };
 
 /** 限流所需的 env 结构：binding 与 KV 都可选，避免限流模块依赖全局 Env */
-export type RateLimiterEnv = { RATE_LIMITER?: RateLimitBinding; SUBBOOST_KV?: KVNamespace };
+export type RateLimiterEnv = {
+  RATE_LIMITER?: RateLimitBinding;
+  /** 独立的鉴权失败限流（5 次/分钟）；缺失时退回 RATE_LIMITER，再退回 KV */
+  RATE_LIMITER_AUTH?: RateLimitBinding;
+  SUBBOOST_KV?: KVNamespace;
+};
 
 /**
  * 取客户端 IP。
@@ -121,9 +134,13 @@ export async function consumeRateLimit(
   return { allowed: true };
 }
 
-export function resolveRateLimiterBinding(env: RateLimiterEnv | null | undefined): RateLimitBinding | null {
-  const binding = env?.RATE_LIMITER;
+/** binding 结构不对（旧配置 / 本地模拟）时返回 null，由调用方降级 */
+function asRateLimiterBinding(binding: RateLimitBinding | undefined): RateLimitBinding | null {
   return binding && typeof binding.limit === "function" ? binding : null;
+}
+
+export function resolveRateLimiterBinding(env: RateLimiterEnv | null | undefined): RateLimitBinding | null {
+  return asRateLimiterBinding(env?.RATE_LIMITER);
 }
 
 /**
@@ -223,15 +240,20 @@ export async function consumeApiRateLimit(
 /**
  * 记一次鉴权失败，并回报「是否已达锁定阈值」。
  *
- * 这是唯一会写 KV 的计数路径：没有 binding 时用它把爆破者锁在 KV 里，
- * 写次数被 policy.limit 限制（超限后只读不写）。
+ * 取值顺序：`RATE_LIMITER_AUTH` → `RATE_LIMITER` → KV。
+ *
+ * - 首选独立 binding：它的 limit（wrangler.jsonc 里 5 次/分钟）才是线上生效的额度；
+ *   通用 `RATE_LIMITER` 是 60 次/分钟的**业务**配额，拿它锁爆破会把上限放大 12 倍。
+ * - 旧配置没声明 `RATE_LIMITER_AUTH` 时才退回通用 binding：不写 KV（免费额度 1000 写/天），
+ *   代价是爆破配额跟着业务配额走，所以 `rate-limit-config.test.ts` 断言线上配置里必须有它。
+ * - 两者都没有（本地 `wrangler dev`、浏览器内演示后端）才落 KV，写次数被 policy.limit 卡住。
  */
 export async function recordAuthFailure(
   env: RateLimiterEnv,
   options: { ip: string; policy?: RateLimitPolicy; now: Date }
 ): Promise<RateLimitOutcome> {
   const policy = options.policy ?? API_AUTH_FAILURE_POLICY;
-  const binding = resolveRateLimiterBinding(env);
+  const binding = asRateLimiterBinding(env.RATE_LIMITER_AUTH) ?? asRateLimiterBinding(env.RATE_LIMITER);
   if (binding) return consumeBindingRateLimit(binding, `authfail:${options.ip}`, options.now, policy);
 
   if (!env.SUBBOOST_KV) return { allowed: true };

@@ -50,4 +50,9 @@ interface Env {
   RATE_LIMITER?: {
     limit(options: { key: string }): Promise<{ success: boolean }>;
   };
+  // binding：独立的鉴权失败限流（5 次/分钟，见 wrangler.jsonc 的 RATE_LIMITER_AUTH）。
+  // 可选：缺失时退回 RATE_LIMITER，再退回 KV。
+  RATE_LIMITER_AUTH?: {
+    limit(options: { key: string }): Promise<{ success: boolean }>;
+  };
 }

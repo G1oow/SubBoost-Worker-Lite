@@ -138,8 +138,23 @@ describe("router /api/* 限流", () => {
     }
   }
 
+  /** 带一个错误 token 的请求：这是唯一该消耗「爆破锁定」配额的形态 */
   function unauthorizedState(address: string): Request {
+    return new Request("https://worker.example.com/api/state", {
+      headers: { authorization: "Bearer wrong-token", "cf-connecting-ip": address },
+    });
+  }
+
+  /** 完全没带凭据的请求（管理端未登录、探针、爬虫）：不是猜解，不该被计入锁定 */
+  function anonymousState(address: string): Request {
     return new Request("https://worker.example.com/api/state", { headers: { "cf-connecting-ip": address } });
+  }
+
+  /** 带了错误 token、但拿不到可信客户端 IP：本地 wrangler dev / 演示后端的形态 */
+  function unauthorizedFromUnknownClient(): Request {
+    return new Request("https://worker.example.com/api/state", {
+      headers: { authorization: "Bearer wrong-token" },
+    });
   }
 
   it("配额用尽后返回 429，即使 token 正确也不泄漏数据", async () => {
@@ -209,18 +224,17 @@ describe("router /api/* 限流", () => {
     expect(await response.json()).toEqual({ ok: true });
   });
 
-  it("不带 token 的请求不会产生 ratelimit:* 的 KV 写入", async () => {
+  it("没带凭据的 401 不计数：不写 ratelimit:*，也不写 authfail:*，更不会把自己锁死", async () => {
     const h = createHarness();
     const address = "203.0.113.26";
 
-    for (let index = 0; index < 5; index += 1) {
-      const response = await route(unauthorizedState(address), h.env, h.deps);
+    for (let index = 0; index < API_AUTH_FAILURE_POLICY.limit + 5; index += 1) {
+      const response = await route(anonymousState(address), h.env, h.deps);
       expect(response.status).toBe(401);
     }
 
     expect((await h.kv.list({ prefix: "ratelimit:" })).keys).toHaveLength(0);
-    // 爆破锁定仍然有效，但计数落在独立前缀上，且写次数被策略上限卡住
-    expect((await h.kv.list({ prefix: AUTH_FAILURE_KEY_PREFIX })).keys).toHaveLength(1);
+    expect((await h.kv.list({ prefix: AUTH_FAILURE_KEY_PREFIX })).keys).toHaveLength(0);
   });
 
   it("通过鉴权的请求同样不写 ratelimit:*", async () => {
@@ -265,5 +279,16 @@ describe("router /api/* 限流", () => {
 
     const ok = await route(apiRequest("/api/state", { headers: { "cf-connecting-ip": address } }), h.env, h.deps);
     expect(ok.status).toBe(200);
+  });
+
+  it("拿不到可信客户端 IP 时归入 unknown 共享桶，爆破仍然会被锁", async () => {
+    const h = createHarness();
+
+    for (let index = 0; index < API_AUTH_FAILURE_POLICY.limit; index += 1) {
+      expect((await route(unauthorizedFromUnknownClient(), h.env, h.deps)).status).toBe(401);
+    }
+
+    expect((await route(unauthorizedFromUnknownClient(), h.env, h.deps)).status).toBe(429);
+    expect((await h.kv.list({ prefix: `${AUTH_FAILURE_KEY_PREFIX}:api:unknown:` })).keys).toHaveLength(1);
   });
 });
