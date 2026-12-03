@@ -240,21 +240,29 @@ export async function consumeApiRateLimit(
 /**
  * 记一次鉴权失败，并回报「是否已达锁定阈值」。
  *
- * 取值顺序：`RATE_LIMITER_AUTH` → `RATE_LIMITER` → KV。
+ * **计数以 KV 为准**，这是线上实测倒逼的结论：`RATE_LIMITER_AUTH`（5 次/60 秒）在部署里
+ * 绑定存在、namespace 也已创建，但干净窗口连打 8 次错误 token 全是 401——5 次/分钟的额度
+ * 没有生效，只有 `RATE_LIMITER` 的 60 次/分钟业务桶拦得住。锁定不能再依赖 binding 的返回值，
+ * 否则「爆破锁定」等于没有。
  *
- * - 首选独立 binding：它的 limit（wrangler.jsonc 里 5 次/分钟）才是线上生效的额度；
- *   通用 `RATE_LIMITER` 是 60 次/分钟的**业务**配额，拿它锁爆破会把上限放大 12 倍。
- * - 旧配置没声明 `RATE_LIMITER_AUTH` 时才退回通用 binding：不写 KV（免费额度 1000 写/天），
- *   代价是爆破配额跟着业务配额走，所以 `rate-limit-config.test.ts` 断言线上配置里必须有它。
- * - 两者都没有（本地 `wrangler dev`、浏览器内演示后端）才落 KV，写次数被 policy.limit 卡住。
+ * - `RATE_LIMITER_AUTH` 只当**提前拒绝**用：它明确说超限就直接 429，省一次 KV 读写；
+ *   抛错时记一次降级日志（每个 binding 对象一次）后继续走 KV，绝不静默放行。
+ * - KV 写入次数被 policy.limit 卡住（每个 IP 每个窗口 ≤ limit 次，超限后只读不写）。
+ *   代价是「不断换 IP 刷失败」会消耗 KV 写配额——比「完全不锁」可接受，见 CHANGELOG 1.11.3。
  */
 export async function recordAuthFailure(
   env: RateLimiterEnv,
   options: { ip: string; policy?: RateLimitPolicy; now: Date }
 ): Promise<RateLimitOutcome> {
   const policy = options.policy ?? API_AUTH_FAILURE_POLICY;
-  const binding = asRateLimiterBinding(env.RATE_LIMITER_AUTH) ?? asRateLimiterBinding(env.RATE_LIMITER);
-  if (binding) return consumeBindingRateLimit(binding, `authfail:${options.ip}`, options.now, policy);
+  const key = `authfail:${options.ip}`;
+
+  const binding = asRateLimiterBinding(env.RATE_LIMITER_AUTH);
+  if (binding) {
+    const early = await consumeAuthBinding(binding, key, options.now, policy);
+    // binding 明确拒绝时直接返回；放行或降级都继续让 KV 计数，KV 才是权威
+    if (early && !early.allowed) return early;
+  }
 
   if (!env.SUBBOOST_KV) return { allowed: true };
   return consumeRateLimit(env.SUBBOOST_KV, {
@@ -264,4 +272,40 @@ export async function recordAuthFailure(
     now: options.now,
     keyPrefix: AUTH_FAILURE_KEY_PREFIX,
   });
+}
+
+/** 已经报过降级的 binding：用对象身份去重，生产里每个 isolate 只会打一条 */
+const reportedBindingFailures = new WeakSet<RateLimitBinding>();
+
+/**
+ * 用鉴权 binding 做一次提前拒绝。
+ *
+ * 返回 null 表示「binding 不可用，交给 KV 兜底」。抛错时只记一条降级日志，
+ * 字段固定且不含 IP / 请求内容，避免把观测面板再刷满。
+ */
+async function consumeAuthBinding(
+  binding: RateLimitBinding,
+  key: string,
+  now: Date,
+  policy: RateLimitPolicy
+): Promise<RateLimitOutcome | null> {
+  let success: boolean;
+  try {
+    const result = await binding.limit({ key });
+    success = result?.success !== false;
+  } catch (err) {
+    if (!reportedBindingFailures.has(binding)) {
+      reportedBindingFailures.add(binding);
+      console.warn(
+        JSON.stringify({
+          event: "rate-limit-degraded",
+          binding: "RATE_LIMITER_AUTH",
+          error: err instanceof Error ? err.name : "Error",
+        })
+      );
+    }
+    return null;
+  }
+  if (success) return { allowed: true };
+  return { allowed: false, retryAfterSeconds: rateLimitWindow(policy, now).retryAfterSeconds };
 }

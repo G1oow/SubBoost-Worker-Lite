@@ -37,6 +37,26 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.11.3",
+    date: "2026-12-03",
+    title: "爆破锁定改为以 KV 计数为准，binding 降级时不再静默放行",
+    sections: [
+      {
+        label: "修复",
+        items: [
+          "鉴权失败的锁定计数改为以 KV 为准：线上实测 `RATE_LIMITER_AUTH`（5 次/60 秒）的额度没有生效——干净窗口连打 8 次错误 token 全是 401，只有 60 次/分钟的业务桶拦得住。现在 binding 只做提前拒绝，锁由 KV 计数保证，第 6 次失败起稳定返回 `429`。",
+          "限流 binding 抛错时不再静默放行：改为记一条 `rate-limit-degraded` 日志（每个 isolate 一次，只含错误名），并继续用 KV 计数。",
+        ],
+      },
+      {
+        label: "变更",
+        items: [
+          "鉴权失败会写 KV，写入次数被策略卡住（每个 IP 每个窗口最多 5 次，超限后只读不写）；只有「带了 token 但不对」的请求才计数，未登录页面与探针不消耗配额。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.11.2",
     date: "2026-12-03",
     title: "管理端 token 爆破锁定真正生效，Workers Logs 不再逐请求记录",
