@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   API_AUTH_FAILURE_POLICY,
   API_RATE_LIMIT_POLICY,
@@ -264,39 +264,65 @@ describe("recordAuthFailure", () => {
     expect(kv.raw(key)).toBe(String(API_AUTH_FAILURE_POLICY.limit));
   });
 
-  it("优先用 RATE_LIMITER_AUTH：key 走 authfail:*，通用 binding 不参与、也不落 KV", async () => {
+  it("binding 放行也仍然记 KV：锁定以 KV 为准，binding 只做提前拒绝", async () => {
+    // 线上实测 RATE_LIMITER_AUTH 的 5 次/分钟没有生效，锁不能再依赖它的返回值
     const kv = new MemoryKV();
-    const apiKeys: string[] = [];
-    const authKeys: string[] = [];
-    const apiBinding: RateLimitBinding = {
+    const keys: string[] = [];
+    const binding: RateLimitBinding = {
       limit: async (options) => {
-        apiKeys.push(options.key);
+        keys.push(options.key);
         return { success: true };
-      },
-    };
-    const authBinding: RateLimitBinding = {
-      limit: async (options) => {
-        authKeys.push(options.key);
-        return { success: false };
       },
     };
 
     const outcome = await recordAuthFailure(
-      {
-        RATE_LIMITER: apiBinding,
-        RATE_LIMITER_AUTH: authBinding,
-        SUBBOOST_KV: kv as unknown as KVNamespace,
-      },
+      { RATE_LIMITER_AUTH: binding, SUBBOOST_KV: kv as unknown as KVNamespace },
+      { ip, now }
+    );
+
+    expect(outcome.allowed).toBe(true);
+    expect(keys).toEqual([`authfail:${ip}`]);
+    const written = (await kv.list({ prefix: `${AUTH_FAILURE_KEY_PREFIX}:api:${ip}:` })).keys;
+    expect(written).toHaveLength(1);
+    expect(kv.raw(written[0].name)).toBe("1");
+  });
+
+  it("binding 明确拒绝时直接 blocked，不读也不写 KV", async () => {
+    const kv = new MemoryKV();
+    const binding: RateLimitBinding = { limit: async () => ({ success: false }) };
+
+    const outcome = await recordAuthFailure(
+      { RATE_LIMITER_AUTH: binding, SUBBOOST_KV: kv as unknown as KVNamespace },
       { ip, now }
     );
 
     expect(outcome.allowed).toBe(false);
-    expect(authKeys).toEqual([`authfail:${ip}`]);
-    expect(apiKeys).toEqual([]);
     expect(kv.operationCount).toBe(0);
   });
 
-  it("旧配置只有 RATE_LIMITER 时退回它，而不是退化成免检", async () => {
+  it("binding 抛错时记一次降级日志，KV 仍然计数并在阈值上锁定", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const kv = new MemoryKV();
+    const binding: RateLimitBinding = {
+      limit: async () => {
+        throw new Error("binding unavailable");
+      },
+    };
+    const env = { RATE_LIMITER_AUTH: binding, SUBBOOST_KV: kv as unknown as KVNamespace };
+
+    for (let index = 0; index < API_AUTH_FAILURE_POLICY.limit; index += 1) {
+      expect((await recordAuthFailure(env, { ip, now })).allowed).toBe(true);
+    }
+    const blocked = await recordAuthFailure(env, { ip, now });
+    expect(blocked.allowed).toBe(false);
+
+    // 每个 binding 对象只报一次，避免降级日志变成新的刷屏源
+    expect(warn).toHaveBeenCalledTimes(1);
+    const line = JSON.parse(String(warn.mock.calls[0][0])) as Record<string, unknown>;
+    expect(line).toEqual({ event: "rate-limit-degraded", binding: "RATE_LIMITER_AUTH", error: "Error" });
+  });
+
+  it("只有 RATE_LIMITER 时不再拿 60 次/分钟的业务桶当锁：鉴权失败仍然记 KV", async () => {
     const kv = new MemoryKV();
     const keys: string[] = [];
     const binding: RateLimitBinding = {
@@ -312,7 +338,7 @@ describe("recordAuthFailure", () => {
     );
 
     expect(outcome.allowed).toBe(true);
-    expect(keys).toEqual([`authfail:${ip}`]);
-    expect(kv.operationCount).toBe(0);
+    expect(keys).toEqual([]);
+    expect((await kv.list({ prefix: `${AUTH_FAILURE_KEY_PREFIX}:api:${ip}:` })).keys).toHaveLength(1);
   });
 });

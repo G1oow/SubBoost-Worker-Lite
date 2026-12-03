@@ -16,7 +16,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Cloudflare%20Workers%20%2B%20KV-4B5563?style=flat-square" alt="平台：Cloudflare Workers + KV">
-  <img src="https://img.shields.io/badge/version-1.11.2-F59E0B?style=flat-square" alt="Version 1.11.2">
+  <img src="https://img.shields.io/badge/version-1.11.3-F59E0B?style=flat-square" alt="Version 1.11.3">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-22C55E?style=flat-square" alt="License: AGPL-3.0-only"></a>
   <img src="https://img.shields.io/badge/Node-%3E%3D22.23.4-3776AB?style=flat-square" alt="Node 版本要求">
 </p>
@@ -47,7 +47,7 @@
 
 - **KV 静态加密**：订阅 token、上游凭据，以及解析出的节点快照与生成的配置缓存都以 AES-256-GCM 加密存储，密钥由 `ENCRYPTION_KEY` 经 HKDF-SHA256 派生；密文带 key id，支持新旧密钥并存轮换。
 - **出站抓取防护**：抓取上游前校验协议、端口与地址，拦截私网与保留网段，重定向逐跳复核（默认上限 3 跳、整链共享超时与字节预算、单次最大 10 MB）。
-- **边缘防护与限流**：管理 API 使用 `ADMIN_TOKEN` Bearer 鉴权，鉴权失败按 IP 锁定为每分钟 5 次（独立 `RATE_LIMITER_AUTH` binding，第 6 次起返回 `429` + `Retry-After`，正确 token 不受影响），业务请求另有每分钟 60 次/IP 的配额；限流优先用 Workers 原生 Rate Limiting binding，其次是 isolate 内部计数，只有完全没有 binding 时才落 KV 计数。`/sub/*` 与 `/s/*` 另有按 IP 与按凭据两层限流，未命中结果走 60 秒负缓存。Workers Observability 关闭了 invocation logs：爆破尝试的 401/429 不会刷满日志面板，Worker 自身仍按「5xx / 慢请求」输出结构化日志，需要逐请求排查时在 `wrangler.jsonc` 临时改回 `invocation_logs: true`，攻击量与状态码分布看 Workers Analytics；想在边缘直接拦爆破，可在 Cloudflare 控制台对 `/api/*` 加一条 WAF 速率规则（该配置不随仓库走）。全站输出 HSTS、CSP 与 `X-Content-Type-Options: nosniff` 等安全响应头；管理端页面的 CSP 与 `X-Frame-Options` 由构建产物里的 `_headers` 下发（已在真实部署上验证生效，因此文档路径不会交给 Worker 处理）。
+- **边缘防护与限流**：管理 API 使用 `ADMIN_TOKEN` Bearer 鉴权，鉴权失败按 IP 锁定为每分钟 5 次（第 6 次起返回 `429` + `Retry-After`，正确 token 不受影响）：锁定计数以 KV 为准，独立 `RATE_LIMITER_AUTH` binding 只做提前拒绝；binding 抛错时记一条 `rate-limit-degraded` 日志并继续用 KV 计数，不会静默放行。业务请求另有每分钟 60 次/IP 的配额，优先用 Workers 原生 Rate Limiting binding，其次是 isolate 内部计数。`/sub/*` 与 `/s/*` 另有按 IP 与按凭据两层限流，未命中结果走 60 秒负缓存。Workers Observability 关闭了 invocation logs：爆破尝试的 401/429 不会刷满日志面板，Worker 自身仍按「5xx / 慢请求」输出结构化日志，需要逐请求排查时在 `wrangler.jsonc` 临时改回 `invocation_logs: true`，攻击量与状态码分布看 Workers Analytics；想在边缘直接拦爆破，可在 Cloudflare 控制台对 `/api/*` 加一条 WAF 速率规则（该配置不随仓库走）。全站输出 HSTS、CSP 与 `X-Content-Type-Options: nosniff` 等安全响应头；管理端页面的 CSP 与 `X-Frame-Options` 由构建产物里的 `_headers` 下发（已在真实部署上验证生效，因此文档路径不会交给 Worker 处理）。
 - **定时预热缓存**：内置 Cron `0 */12 * * *` 每 12 小时自动刷新上游并写入 KV，客户端请求多数直接命中缓存并支持 `ETag` / `304`。
 - **界面与更新感知**：管理端支持深色 / 浅色主题与拓扑流动背景切换，页头自动比对仓库主干版本并在有新版本时提示；刷新按钮右侧的「更新日志」图标点开是更新日志弹窗，按版本列出各次发布里用户可见的改动，并可跳转对应的 GitHub 发布页。
 

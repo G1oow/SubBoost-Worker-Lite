@@ -315,8 +315,9 @@ function hasAuthorizationHeader(request: Request): boolean {
  * 记一次鉴权失败，超阈值后把 IP 锁到窗口结束。
  *
  * 由调用方保证「请求确实带了凭据」：没带 token 的 401 不是猜解，不消耗锁定配额。
- * 首选 `RATE_LIMITER_AUTH`（5 次/分钟）；完全没有 binding 时才落 KV，超限后只读不写，
- * 写次数被 policy.limit 卡住。只锁「正在失败的请求」，正确 token 不受影响。
+ * 计数以 KV 为准（binding 的额度线上实测没按 5 次/分钟生效），`RATE_LIMITER_AUTH`
+ * 只用来提前拒绝；超限后只读不写，写次数被 policy.limit 卡住。
+ * 只锁「正在失败的请求」，正确 token 不受影响。
  */
 async function recordUnauthorizedAttempt(ip: string | null, env: Env, now: Date): Promise<Response | null> {
   const outcome = await recordAuthFailure(env, {
