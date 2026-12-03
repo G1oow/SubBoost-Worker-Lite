@@ -37,6 +37,26 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.11.2",
+    date: "2026-12-03",
+    title: "管理端 token 爆破锁定真正生效，Workers Logs 不再逐请求记录",
+    sections: [
+      {
+        label: "修复",
+        items: [
+          "管理 API 的鉴权失败锁定改用独立的限流通道（每个 IP 每分钟 5 次）：此前线上实际按每分钟 60 次放行，弱口令可以被持续试探。第 6 次失败起返回 `429` 并带 `Retry-After`，正确 token 永远不受影响。",
+          "没带 `Authorization` 的请求（未登录页面、探针、爬虫）不再计入锁定，避免同一出口 IP 的正常使用先把管理员自己挡在门外；拿不到可信客户端 IP 时也归入同一个计数桶，不再等同于免检。",
+        ],
+      },
+      {
+        label: "变更",
+        items: [
+          "Workers Observability 关闭了 invocation logs：401/429 的爆破尝试不会再把日志面板刷满；Worker 自身仍按「5xx / 慢请求」输出结构化日志。需要逐请求排查时可在 `wrangler.jsonc` 临时改回 `invocation_logs: true`，攻击量与状态码分布改看 Workers Analytics。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.11.1",
     date: "2026-12-03",
     title: "分享订阅弹窗改为左右两区，卡片只留生成与复制短链",

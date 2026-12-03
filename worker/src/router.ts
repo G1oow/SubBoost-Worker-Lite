@@ -301,14 +301,29 @@ async function enforceApiRateLimit(ip: string | null, env: Env, now: Date): Prom
 }
 
 /**
+ * 拿不到可信客户端 IP（本地 `wrangler dev`、演示后端，或 Worker 前面还挂了一层非 Cloudflare 代理）
+ * 时共用的计数主体：宁可把这些请求合成一个桶，也不让「没有 IP」变成免检。
+ */
+const UNKNOWN_CLIENT_SUBJECT = "unknown";
+
+/** 请求是否声明了凭据；不校验格式，`Basic x` 也算一次猜解尝试 */
+function hasAuthorizationHeader(request: Request): boolean {
+  return Boolean(request.headers.get("authorization")?.trim());
+}
+
+/**
  * 记一次鉴权失败，超阈值后把 IP 锁到窗口结束。
  *
- * 这是 `/api/*` 上唯一的 KV 写路径；超限后只读不写，写次数被 policy.limit 卡住。
- * 只锁「正在失败的请求」，正确 token 不受影响——避免伪造 IP 把管理员自己锁在门外。
+ * 由调用方保证「请求确实带了凭据」：没带 token 的 401 不是猜解，不消耗锁定配额。
+ * 首选 `RATE_LIMITER_AUTH`（5 次/分钟）；完全没有 binding 时才落 KV，超限后只读不写，
+ * 写次数被 policy.limit 卡住。只锁「正在失败的请求」，正确 token 不受影响。
  */
 async function recordUnauthorizedAttempt(ip: string | null, env: Env, now: Date): Promise<Response | null> {
-  if (!ip) return null;
-  const outcome = await recordAuthFailure(env, { ip, policy: API_AUTH_FAILURE_POLICY, now });
+  const outcome = await recordAuthFailure(env, {
+    ip: ip ?? UNKNOWN_CLIENT_SUBJECT,
+    policy: API_AUTH_FAILURE_POLICY,
+    now,
+  });
   return outcome.allowed ? null : rateLimitedResponse(outcome.retryAfterSeconds);
 }
 
@@ -357,7 +372,9 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
   try {
     await requireAdmin(request, env);
   } catch (err) {
-    if (err instanceof ApiError && err.status === 401) {
+    // 只有「带了凭据但不对」才算一次猜解：没带 Authorization 的请求（未登录页面、探针、爬虫）
+    // 不可能是猜 token，计入锁定只会把同一出口 IP 的正常使用先锁死。
+    if (err instanceof ApiError && err.status === 401 && hasAuthorizationHeader(request)) {
       const locked = await recordUnauthorizedAttempt(ip, env, now);
       if (locked) return locked;
     }
