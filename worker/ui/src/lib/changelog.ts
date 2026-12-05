@@ -37,6 +37,19 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.11.4",
+    date: "2026-12-05",
+    title: "修掉生成配置页底部保存条偶尔点不动的问题",
+    sections: [
+      {
+        label: "修复",
+        items: [
+          "生成配置页的「保存」「放弃」偶尔点不动：右下角的 Toast 层压在未保存保存条上，卡片本身和它的留白都会吃掉点击。现在 Toast 层不再拦截它覆盖到的区域（卡片照旧可点、可滑动关闭），保存条挂出时整个 Toast 栈会抬到保存条之上，按钮不会再被盖住。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.11.3",
     date: "2026-12-03",
     title: "爆破锁定改为以 KV 计数为准，binding 降级时不再静默放行",
