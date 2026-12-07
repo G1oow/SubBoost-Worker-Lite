@@ -17,10 +17,14 @@ const ToastViewport = React.forwardRef<
     ref={ref}
     className={cn(
       // 移动端贴顶单列铺满宽度（顶部已有页头，top-16 会被安全区顶飞），桌面回到底部右侧
-      "fixed inset-x-0 top-[max(0.5rem,env(safe-area-inset-top))] z-[100] flex max-h-screen w-full flex-col gap-2 px-3 sm:inset-x-auto sm:bottom-0 sm:right-0 sm:top-auto sm:gap-0 sm:p-4 sm:flex-col md:max-w-[420px]",
+      // pointer-events-none 必须留在视口上：视口是一整块 fixed 区域（含 padding 与卡片间距），
+      // 有 Toast 时整块都会参与命中测试，把下方的点击吃掉 —— 生成配置页的保存条正好落在这一带。
+      // 卡片自己带 pointer-events-auto，拖动关闭与卡片内按钮不受影响。
+      "pointer-events-none fixed inset-x-0 top-[max(0.5rem,env(safe-area-inset-top))] z-[100] flex max-h-screen w-full flex-col gap-2 px-3 sm:inset-x-auto sm:bottom-0 sm:right-0 sm:top-auto sm:gap-0 sm:p-4 sm:flex-col md:max-w-[420px]",
       zeroRightClassName,
       className
     )}
+    data-toast-viewport=""
     {...props}
   />
 ));

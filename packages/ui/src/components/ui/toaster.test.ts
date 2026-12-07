@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -91,6 +93,26 @@ describe("toaster primitives", () => {
     expect(html).toContain("viewport-extra");
   });
 
+  it("视口不吃点击，卡片自己接管命中", async () => {
+    const { ToastProvider, ToastViewport, Toast, ToastTitle } = await loadToasterModule();
+
+    const html = renderToStaticMarkup(
+      React.createElement(
+        ToastProvider,
+        null,
+        React.createElement(Toast, null, React.createElement(ToastTitle, null, "Title")),
+        React.createElement(ToastViewport)
+      )
+    );
+
+    // 视口是一整块 fixed 区域（含 padding 与卡片间距）：漏掉 pointer-events-none 时，
+    // 只要屏上有 Toast，它覆盖到的地方就点不动 —— 生成配置页的保存条正好落在右下角。
+    const viewportClass = html.match(/class="([^"]*)"[^>]*data-toast-viewport=""/u)?.[1] ?? "";
+    expect(viewportClass).toContain("pointer-events-none");
+    // 卡片必须自己恢复命中，否则关不掉也拖不动
+    expect(html).toMatch(/class="toast-swipe[^"]*pointer-events-auto/u);
+  });
+
   it("adds, limits, updates, dismisses, and renders queued toasts", async () => {
     vi.useFakeTimers();
     const { toast, Toaster } = await loadToasterModule();
@@ -137,5 +159,18 @@ describe("toaster primitives", () => {
     html = renderToStaticMarkup(React.createElement(Toaster));
     expect(html).not.toContain("Closable");
     expect(html).toContain("Updated");
+  });
+});
+
+describe("toast 视口与底部保存条", () => {
+  const globalsCss = readFileSync(join(__dirname, "../../styles/globals.css"), "utf8");
+
+  it("有保存条时把视口抬到它上面，不盖住「保存」按钮", () => {
+    const rule = globalsCss.match(
+      /body:has\(\[data-config-save-bar="true"\]\)\s*\[data-toast-viewport\]\s*\{([^}]*)\}/u
+    );
+    expect(rule).not.toBeNull();
+    // 保存条自身约 3.5rem 高，还要让开它自己的 pb-4：抬 5rem 才留得下间距
+    expect(rule![1]).toMatch(/bottom:\s*5rem/u);
   });
 });
