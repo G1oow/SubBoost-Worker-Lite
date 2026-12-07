@@ -257,6 +257,16 @@ describe("router sources", () => {
       name: "both",
       sourceIds: [sources[0].id, sources[1].id],
     });
+    // 绑定被删光的订阅保持 explicit 的空绑定；`all` 模式本来就不看 sourceIds
+    const { dto: onlyA } = await h.store.createSubscription({
+      name: "only-a",
+      sourceIds: [sources[0].id],
+    });
+    const { dto: all } = await h.store.createSubscription({
+      name: "all",
+      sourceIds: [],
+      sourceMode: "all",
+    });
 
     const response = await route(
       apiRequest("/api/sources", {
@@ -275,14 +285,54 @@ describe("router sources", () => {
       subscriptions: Array<{ id: string; sourceIds: string[]; sourceMode: string; link: string }>;
     };
     expect(body.sources.map((source) => source.id)).toEqual([sources[1].id]);
-    // 订阅绑定收敛到现存源，且保持 explicit；链接仍然可用
-    expect(body.subscriptions).toHaveLength(1);
-    expect(body.subscriptions[0]).toMatchObject({
-      id: dto.id,
-      sourceIds: [sources[1].id],
-      sourceMode: "explicit",
+    expect(body.subscriptions).toHaveLength(3);
+    const byId = new Map(body.subscriptions.map((subscription) => [subscription.id, subscription]));
+    // 绑定收敛到现存源，链接仍然可用
+    expect(byId.get(dto.id)).toMatchObject({ sourceIds: [sources[1].id], sourceMode: "explicit" });
+    // 关键：绑定被删光也不退回「全部启用源」
+    expect(byId.get(onlyA.id)).toMatchObject({ sourceIds: [], sourceMode: "explicit" });
+    expect(byId.get(all.id)).toMatchObject({ sourceIds: [], sourceMode: "all" });
+    expect(byId.get(dto.id)?.link.startsWith("https://worker.example.com/sub/")).toBe(true);
+  });
+
+  /**
+   * 订阅只是保存源的附带信息：某条记录解不开（换过 ENCRYPTION_KEY 又丢了旧密钥）时，
+   * 已经写成功的保存不能因此变成 500，退回旧响应形状即可。
+   */
+  it("订阅读不出来时保存源仍然成功，只是省略 subscriptions", async () => {
+    const h = createHarness();
+    const [source] = await h.store.saveSources([{ name: "a", kind: "manual", manualText: SS }]);
+    await h.store.createSubscription({ name: "broken", sourceIds: [source.id] });
+    // 模拟存量密文：tokenEnc 既不是 v1 也不是 v2，解密必然抛错
+    const raw = JSON.parse(h.kv.raw("meta:subs") as string) as Array<Record<string, unknown>>;
+    raw[0].tokenEnc = "not-a-cipher";
+    await h.kv.put("meta:subs", JSON.stringify(raw));
+    // 前提守护：这条记录确实读不出来（否则下面「降级成功」的断言就是空转）
+    await expect(h.store.listSubscriptions("https://worker.example.com")).rejects.toMatchObject({
+      status: 500,
     });
-    expect(body.subscriptions[0].link.startsWith("https://worker.example.com/sub/")).toBe(true);
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const response = await route(
+      apiRequest("/api/sources", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          sources: [{ id: source.id, name: "a2", kind: "manual", manualText: SS }],
+        }),
+      }),
+      h.env,
+      h.deps
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      sources: Array<{ name: string }>;
+      subscriptions?: unknown;
+    };
+    expect(body.sources[0].name).toBe("a2");
+    expect(body.subscriptions).toBeUndefined();
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
   });
 
   it("rejects manual text that parses to zero nodes", async () => {

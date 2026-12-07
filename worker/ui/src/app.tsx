@@ -48,11 +48,14 @@ import { runPageTransition } from "./lib/view-transition";
 const DEMO_MODE: boolean = __SUBBOOST_DEMO__;
 
 type SubscriptionResponse = { subscription: AppState["subscriptions"][number] };
-type SourcesResponse = {
+/** `PUT /api/sources` 的响应：带回剔除失效绑定后的订阅，管理端据此立即更新卡片 */
+type SaveSourcesResponse = {
   sources: AppState["sources"];
-  /** 保存源时后端会剔掉订阅里指向已删除源的绑定，响应一并带回最新订阅；排序接口不带 */
+  /** 某条订阅读不出来时后端会省略该字段（保存本身已成功），此时沿用当前列表 */
   subscriptions?: AppState["subscriptions"];
 };
+/** 排序接口只回源列表，不动订阅 */
+type SourcesResponse = { sources: AppState["sources"] };
 type StatusResponse = { status: StatusRecord };
 type ConfigResponse = { config: Record<string, unknown>; configIsDefault: boolean };
 
@@ -370,7 +373,7 @@ export function App() {
   }, [handleRefresh]);
 
   const handleSaveSources = async (sources: SourceInput[]) => {
-    const result = await client.send<SourcesResponse>("PUT", "/api/sources", { sources });
+    const result = await client.send<SaveSourcesResponse>("PUT", "/api/sources", { sources });
     // 响应带回最新 sources，以及剔除失效绑定后的 subscriptions：删掉源之后订阅卡片与
     // 「修改订阅」弹窗立即按现存源显示，不必再等一次整页刷新。仍然不回拉 /api/state
     // 与 /api/dashboard，一次保存还是 2 个请求。

@@ -65,6 +65,7 @@ import {
   type SnapshotRecord,
   type SourceInput,
   type StoredSubscription,
+  type SubscriptionDto,
   type SubscriptionSourceMode,
 } from "./types";
 
@@ -438,8 +439,20 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
     // 保存源会把订阅里指向已删除源的绑定一并剔掉（见 store.saveSources），
     // 这里把剔除后的订阅一起回给管理端：否则卡片与「修改订阅」弹窗仍拿着旧的
     // sourceIds，一直提示「还挂着 N 个已被删除的源」，要等整页刷新才消失。
-    const subscriptions = await store.listSubscriptions(url.origin);
-    return json({ sources, subscriptions });
+    //
+    // 订阅只是附带信息：某条记录解不开（换过 ENCRYPTION_KEY 又丢了旧密钥）时，
+    // 已经写成功的保存不能因此变成 500 —— 退回旧响应形状，管理端沿用当前列表。
+    let subscriptions: SubscriptionDto[] | undefined;
+    try {
+      subscriptions = await store.listSubscriptions(url.origin);
+    } catch (err) {
+      console.warn(
+        `[subboost] 保存源后读取订阅失败，响应省略 subscriptions：${
+          err instanceof Error ? err.name : "Error"
+        }`
+      );
+    }
+    return json({ sources, ...(subscriptions ? { subscriptions } : {}) });
   }
 
   if (path === "/api/dashboard" && method === "GET") {
