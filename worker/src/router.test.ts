@@ -87,7 +87,7 @@ describe("router auth", () => {
     const response = await route(apiRequest("/api/state"), h.env, h.deps);
     expect(response.status).toBe(200);
     const body = (await response.json()) as Record<string, unknown>;
-    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.11.4" });
+    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.11.5" });
     expect(body.configIsDefault).toBe(true);
     expect(body.status).toBeNull();
     expect(body.statusStaleAfterMs).toBe(24 * 60 * 60 * 1000);
@@ -240,6 +240,49 @@ describe("router sources", () => {
     expect(response.status).toBe(200);
     const body = (await response.json()) as { sources: Array<{ url?: string }> };
     expect(body.sources[0].url).toBe("https://example.com/sub?token=x");
+  });
+
+  /**
+   * 回归：删掉一个源之后，订阅里指向它的绑定由 `store.saveSources` 剔掉。
+   * 响应只回 `sources` 时，管理端会一直拿着旧 `sourceIds`，订阅卡片与「修改订阅」弹窗
+   * 持续提示「该订阅原本还挂着 1 个已被删除的源」，要整页刷新才消失。
+   */
+  it("保存源时一并返回剔除失效绑定后的订阅", async () => {
+    const h = createHarness();
+    const sources = await h.store.saveSources([
+      { name: "a", kind: "manual", manualText: SS },
+      { name: "b", kind: "manual", manualText: SS },
+    ]);
+    const { dto } = await h.store.createSubscription({
+      name: "both",
+      sourceIds: [sources[0].id, sources[1].id],
+    });
+
+    const response = await route(
+      apiRequest("/api/sources", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          sources: [{ id: sources[1].id, name: "b", kind: "manual", manualText: SS }],
+        }),
+      }),
+      h.env,
+      h.deps
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      sources: Array<{ id: string }>;
+      subscriptions: Array<{ id: string; sourceIds: string[]; sourceMode: string; link: string }>;
+    };
+    expect(body.sources.map((source) => source.id)).toEqual([sources[1].id]);
+    // 订阅绑定收敛到现存源，且保持 explicit；链接仍然可用
+    expect(body.subscriptions).toHaveLength(1);
+    expect(body.subscriptions[0]).toMatchObject({
+      id: dto.id,
+      sourceIds: [sources[1].id],
+      sourceMode: "explicit",
+    });
+    expect(body.subscriptions[0].link.startsWith("https://worker.example.com/sub/")).toBe(true);
   });
 
   it("rejects manual text that parses to zero nodes", async () => {

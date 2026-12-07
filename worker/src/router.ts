@@ -435,7 +435,11 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
     const body = await readJsonBody(request, BODY_LIMITS.sources);
     const inputs = await validateSources(body);
     const sources = await store.saveSources(inputs);
-    return json({ sources });
+    // 保存源会把订阅里指向已删除源的绑定一并剔掉（见 store.saveSources），
+    // 这里把剔除后的订阅一起回给管理端：否则卡片与「修改订阅」弹窗仍拿着旧的
+    // sourceIds，一直提示「还挂着 N 个已被删除的源」，要等整页刷新才消失。
+    const subscriptions = await store.listSubscriptions(url.origin);
+    return json({ sources, subscriptions });
   }
 
   if (path === "/api/dashboard" && method === "GET") {

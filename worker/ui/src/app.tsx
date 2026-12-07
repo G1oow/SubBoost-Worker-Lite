@@ -48,7 +48,11 @@ import { runPageTransition } from "./lib/view-transition";
 const DEMO_MODE: boolean = __SUBBOOST_DEMO__;
 
 type SubscriptionResponse = { subscription: AppState["subscriptions"][number] };
-type SourcesResponse = { sources: AppState["sources"] };
+type SourcesResponse = {
+  sources: AppState["sources"];
+  /** 保存源时后端会剔掉订阅里指向已删除源的绑定，响应一并带回最新订阅；排序接口不带 */
+  subscriptions?: AppState["subscriptions"];
+};
 type StatusResponse = { status: StatusRecord };
 type ConfigResponse = { config: Record<string, unknown>; configIsDefault: boolean };
 
@@ -367,8 +371,18 @@ export function App() {
 
   const handleSaveSources = async (sources: SourceInput[]) => {
     const result = await client.send<SourcesResponse>("PUT", "/api/sources", { sources });
-    // 响应已带回最新 sources，直接落到 state；不再回拉 /api/state 与 /api/dashboard
-    setState((current) => (current ? { ...current, sources: result.sources } : current));
+    // 响应带回最新 sources，以及剔除失效绑定后的 subscriptions：删掉源之后订阅卡片与
+    // 「修改订阅」弹窗立即按现存源显示，不必再等一次整页刷新。仍然不回拉 /api/state
+    // 与 /api/dashboard，一次保存还是 2 个请求。
+    setState((current) =>
+      current
+        ? {
+            ...current,
+            sources: result.sources,
+            subscriptions: result.subscriptions ?? current.subscriptions,
+          }
+        : current
+    );
     // 保存后只补一轮刷新（节点快照与订阅缓存），一次保存共 2 个请求
     void autoRefreshAfterSave().catch(() => {});
   };
