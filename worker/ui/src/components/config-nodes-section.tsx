@@ -19,7 +19,7 @@ import {
   applyVisibleOrder,
   autoOrderByRegion,
   canvasNodeId,
-  canvasOrderToKeys,
+  canvasOrderToEntries,
   filterCanvasNodes,
   mergeOrderWithCanvas,
   readGridColumns,
@@ -81,8 +81,8 @@ function useNarrowLayout(): boolean {
 /**
  * 「节点排序」画布。
  *
- * 排序结果写进 `config.nodeOrder`（内容指纹数组），保存后作用于订阅输出：
- * `proxies:` 段与各组内节点的先后同时按它排列。
+ * 排序结果写进 `config.nodeOrder`（顺序条目数组：普通节点是内容指纹，监控信息节点是
+ * 「名称 + 指纹」），保存后作用于订阅输出：`proxies:` 段与各组内节点的先后同时按它排列。
  *
  * 订阅是**单选**：一次只铺一条订阅的节点。选中的订阅只决定加载范围，
  * 不改变订阅本身包含的源——不同订阅的节点集合本来就不同，这一点不能靠画布决定。
@@ -195,9 +195,14 @@ export function ConfigNodesSection({
     (nextDisplayOrder: string[]) => {
       const nextCanvas = rebuildCanvasOrder(nextDisplayOrder, loadedRefs, []);
       setCanvasOrder(nextCanvas);
-      // 画布按卡片身份排序，落库仍是内容指纹：同指纹的多张卡只留一个条目
+      // 画布卡片身份就是顺序条目：普通节点是指纹，信息节点是「名称 + 指纹」。
+      // 逐卡位置都要写进 nodeOrder —— 再按指纹折叠的话，同一监控源的几台服务器
+      // 只剩一个条目，重新加载会整组回到源顺序，拖动等于白做。
       onChange(
-        writeNodeOrder(config, mergeOrderWithCanvas(savedOrder, canvasOrderToKeys(nextCanvas, loadedRefs)))
+        writeNodeOrder(
+          config,
+          mergeOrderWithCanvas(savedOrder, canvasOrderToEntries(nextCanvas), loadedRefs)
+        )
       );
     },
     [config, loadedRefs, onChange, savedOrder]
@@ -214,7 +219,12 @@ export function ConfigNodesSection({
   };
 
   const handleReset = async () => {
-    const hiddenSaved = savedOrder.filter((key) => !loadedRefs.some((ref) => ref.key === key)).length;
+    // 旧格式的纯指纹条目在画布上表现为「该指纹对应的卡片」，同样算已显示
+    const loadedEntries = new Set(loadedRefs.map((ref) => ref.id));
+    const loadedKeys = new Set(loadedRefs.map((ref) => ref.key));
+    const hiddenSaved = savedOrder.filter(
+      (entry) => !loadedEntries.has(entry) && !loadedKeys.has(entry)
+    ).length;
     const confirmed = await confirmDialog({
       title: "清除全部自定义顺序？",
       description:

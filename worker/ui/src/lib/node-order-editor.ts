@@ -1,4 +1,7 @@
-import { isRenameKey } from "@subboost/core/node-rename-key";
+import {
+  NODE_ORDER_ENTRY_SEPARATOR,
+  isNodeOrderEntry,
+} from "@subboost/core/subscription/node-order";
 import { isSubscriptionInfoNodeName } from "@subboost/core/subscription/info-node-name";
 import { REGION_PRESETS, detectNodeRegion } from "@subboost/core/proxy-group-advanced";
 import type { CanvasNodeSummary } from "./types";
@@ -12,7 +15,11 @@ import type { CanvasNodeSummary } from "./types";
  * - 过滤态下的调序（隐藏项占位不动）。
  */
 
-/** 配置里的字段名：内容指纹数组，语义见 `@subboost/core/subscription/node-order` */
+/**
+ * 配置里的字段名：顺序条目数组，语义见 `@subboost/core/subscription/node-order`。
+ * 普通节点存内容指纹，监控信息节点存「名称 + NUL + 指纹」——否则同指纹的多台服务器
+ * 在顺序表里只有一个条目，逐卡排序保存后会整组回到源顺序。
+ */
 export const NODE_ORDER_CONFIG_KEY = "nodeOrder";
 
 /** 列数是纯显示偏好，跟浏览器走，不进配置 */
@@ -31,12 +38,12 @@ export const DEFAULT_GRID_COLUMNS: GridColumns = 4;
 /** 超过这个节点数就提示可能卡顿并关掉入场动画 */
 export const CANVAS_HEAVY_THRESHOLD = 400;
 
-function readIdentityList(value: unknown): string[] {
+function readEntryList(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   const out: string[] = [];
   const seen = new Set<string>();
   for (const raw of value) {
-    if (!isRenameKey(raw)) continue;
+    if (!isNodeOrderEntry(raw)) continue;
     if (seen.has(raw)) continue;
     seen.add(raw);
     out.push(raw);
@@ -45,7 +52,7 @@ function readIdentityList(value: unknown): string[] {
 }
 
 export function readNodeOrder(config: Record<string, unknown>): string[] {
-  return readIdentityList(config[NODE_ORDER_CONFIG_KEY]);
+  return readEntryList(config[NODE_ORDER_CONFIG_KEY]);
 }
 
 /** 写回顺序：空表就把字段删掉，别在配置里留一个空数组 */
@@ -53,7 +60,7 @@ export function writeNodeOrder(
   config: Record<string, unknown>,
   order: string[]
 ): Record<string, unknown> {
-  const next = readIdentityList(order);
+  const next = readEntryList(order);
   const rest = { ...config };
   if (next.length === 0) {
     delete rest[NODE_ORDER_CONFIG_KEY];
@@ -70,42 +77,52 @@ export function writeNodeOrder(
  * 已保存但这次没显示出来的条目（别的订阅的节点、超出上限被截断的节点）
  * 要按它们在旧顺序里的相对位置插回去——插在「旧顺序里它后面第一个仍在画布的节点」之前，
  * 后面已经没有画布节点的就追加到末尾。
+ *
+ * `loadedNodes` 用来认出「旧格式的指纹条目」：它本身不会出现在画布条目里，
+ * 但它对应的卡片已经在画布上，不能再当成隐藏条目插一遍。
  */
-export function mergeOrderWithCanvas(savedOrder: string[], canvasOrder: string[]): string[] {
-  const canvasKeys: string[] = [];
-  const canvasSet = new Set<string>();
-  for (const key of readIdentityList(canvasOrder)) {
-    if (canvasSet.has(key)) continue;
-    canvasSet.add(key);
-    canvasKeys.push(key);
+export function mergeOrderWithCanvas(
+  savedOrder: string[],
+  canvasOrder: string[],
+  loadedNodes: Array<{ id: string; key: string }> = []
+): string[] {
+  const canvasEntries = readEntryList(canvasOrder);
+  const canvasSet = new Set(canvasEntries);
+  const idByKey = new Map<string, string>();
+  for (const node of loadedNodes) {
+    if (!idByKey.has(node.key)) idByKey.set(node.key, node.id);
   }
+  /** 条目在画布上对应的卡片 id；null 表示这次没显示 */
+  const canvasAnchor = (entry: string): string | null =>
+    canvasSet.has(entry) ? entry : idByKey.get(entry) ?? null;
 
   const seen = new Set<string>();
   const before = new Map<string, string[]>();
   const tail: string[] = [];
   let anchor: string | null = null;
   for (let index = savedOrder.length - 1; index >= 0; index -= 1) {
-    const key = savedOrder[index];
-    if (!isRenameKey(key) || seen.has(key)) continue;
-    seen.add(key);
-    if (canvasSet.has(key)) {
-      anchor = key;
+    const entry = savedOrder[index];
+    if (!isNodeOrderEntry(entry) || seen.has(entry)) continue;
+    seen.add(entry);
+    const mapped = canvasAnchor(entry);
+    if (mapped) {
+      anchor = mapped;
       continue;
     }
     if (anchor) {
       const list = before.get(anchor) ?? [];
-      list.unshift(key);
+      list.unshift(entry);
       before.set(anchor, list);
     } else {
-      tail.unshift(key);
+      tail.unshift(entry);
     }
   }
 
   const out: string[] = [];
-  for (const key of canvasKeys) {
-    const pending = before.get(key);
+  for (const entry of canvasEntries) {
+    const pending = before.get(entry);
     if (pending) out.push(...pending);
-    out.push(key);
+    out.push(entry);
   }
   out.push(...tail);
   return out;
@@ -164,39 +181,29 @@ export function autoOrderByRegion(nodes: CanvasNodeSummary[]): string[] {
 }
 
 /**
- * 画布卡片身份。
+ * 画布卡片身份，同时也是 `config.nodeOrder` 的条目（与 core 的 `nodeOrderEntry` 同口径）。
  *
  * 内容指纹不是唯一标识：监控信息节点（`🇸🇬 SG … ｜ 70G/250G`）的节点体都是
  * `{type:"direct"}`，一台服务器一条、指纹完全相同。画布若把 `key` 当 React key /
- * dnd 排序 id / Map 主键，同一监控源的多台服务器只会留下最后一张卡。
- * 信息节点把名称算进身份，与 `applyNodeOrder` 的排序判重同一套口径；
- * 普通节点仍直接用指纹，画布顺序与 `config.nodeOrder` 一一对应。
+ * dnd 排序 id / Map 主键，同一监控源的多台服务器只会留下最后一张卡；保存时若再按指纹
+ * 折叠，逐卡拖动的位置会全部丢失，重新加载就整组回到源顺序。
  */
 export function canvasNodeId(node: { name: string; key: string }): string {
   const name = node.name.trim();
-  return isSubscriptionInfoNodeName(name) ? `${name}\u0000${node.key}` : node.key;
+  return isSubscriptionInfoNodeName(name)
+    ? `${name}${NODE_ORDER_ENTRY_SEPARATOR}${node.key}`
+    : node.key;
 }
 
 /**
- * 画布顺序（展示身份数组）折叠回 `config.nodeOrder`（内容指纹数组）。
+ * 画布顺序折叠成 `config.nodeOrder`：两者本来就同口径。
  *
- * 同一指纹的多张卡片只在第一次出现的位置留一个条目：顺序表本来就只有指纹这一级，
- * 组内相对顺序由加载顺序决定，拖动其中任意一张即整组移动。
+ * 普通节点的卡片身份就是内容指纹，信息节点是「名称 + NUL + 指纹」——保存时必须逐卡
+ * 保留，再按指纹折叠的话同一监控源的多台服务器只剩一个条目，重新加载会整组回到源顺序，
+ * 用户拖过的位置等于没保存。
  */
-export function canvasOrderToKeys(
-  displayOrder: string[],
-  nodes: Array<{ id: string; key: string }>
-): string[] {
-  const keyById = new Map(nodes.map((node) => [node.id, node.key]));
-  const out: string[] = [];
-  const seen = new Set<string>();
-  for (const id of displayOrder) {
-    const key = keyById.get(id);
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-    out.push(key);
-  }
-  return out;
+export function canvasOrderToEntries(displayOrder: string[]): string[] {
+  return readEntryList(displayOrder);
 }
 
 /**
@@ -210,36 +217,36 @@ export function rebuildCanvasOrder(
   loadedNodes: Array<{ id: string; key: string }>,
   savedOrder: string[]
 ): string[] {
+  const byId = new Set<string>();
   const idsByKey = new Map<string, string[]>();
   const loadedIds: string[] = [];
   for (const node of loadedNodes) {
+    byId.add(node.id);
     const group = idsByKey.get(node.key);
     if (group) group.push(node.id);
     else idsByKey.set(node.key, [node.id]);
     loadedIds.push(node.id);
   }
 
-  const loadedSet = new Set(loadedIds);
   const out: string[] = [];
   const seen = new Set<string>();
-  // 一个指纹可能对应多张卡片：整组按加载顺序一起落到该条目所在的位置
-  for (const key of savedOrder) {
-    for (const id of idsByKey.get(key) ?? []) {
-      if (seen.has(id)) continue;
-      seen.add(id);
-      out.push(id);
+  const push = (id: string) => {
+    if (seen.has(id)) return;
+    seen.add(id);
+    out.push(id);
+  };
+  // 新条目精确指向一张卡；旧格式（只有指纹）命中时整组按加载顺序落在该位置
+  for (const entry of savedOrder) {
+    if (byId.has(entry)) {
+      push(entry);
+      continue;
     }
+    for (const id of idsByKey.get(entry) ?? []) push(id);
   }
   for (const id of current) {
-    if (!loadedSet.has(id) || seen.has(id)) continue;
-    seen.add(id);
-    out.push(id);
+    if (byId.has(id)) push(id);
   }
-  for (const id of loadedIds) {
-    if (seen.has(id)) continue;
-    seen.add(id);
-    out.push(id);
-  }
+  for (const id of loadedIds) push(id);
   return out;
 }
 

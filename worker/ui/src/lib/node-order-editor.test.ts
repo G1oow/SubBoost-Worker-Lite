@@ -7,7 +7,7 @@ import {
   applyVisibleOrder,
   autoOrderByRegion,
   canvasNodeId,
-  canvasOrderToKeys,
+  canvasOrderToEntries,
   filterCanvasNodes,
   mergeOrderWithCanvas,
   readAutoFill,
@@ -51,15 +51,20 @@ function refs(...keys: string[]): Array<{ id: string; key: string }> {
 }
 
 describe("nodeOrder 读写", () => {
-  it("只保留合法指纹并去重", () => {
-    expect(readNodeOrder({ nodeOrder: [A, A, "bad", 7, B] })).toEqual([A, B]);
+  const infoEntry = canvasNodeId({ name: "🇸🇬 SG 演示 ｜ 1G/2G", key: "d".repeat(16) });
+
+  it("只保留合法条目并去重", () => {
+    expect(readNodeOrder({ nodeOrder: [A, A, infoEntry, "bad", 7, B] })).toEqual([A, infoEntry, B]);
     expect(readNodeOrder({})).toEqual([]);
     expect(readNodeOrder({ nodeOrder: "abc" })).toEqual([]);
   });
 
   it("空表时删掉字段，避免配置里留空数组", () => {
     expect(writeNodeOrder({ nodeOrder: [A] }, [])).toEqual({});
-    expect(writeNodeOrder({ ruleOrder: [1], nodeOrder: [A] }, [B])).toEqual({ ruleOrder: [1], nodeOrder: [B] });
+    expect(writeNodeOrder({ ruleOrder: [1], nodeOrder: [A] }, [infoEntry, B])).toEqual({
+      ruleOrder: [1],
+      nodeOrder: [infoEntry, B],
+    });
   });
 });
 
@@ -85,6 +90,26 @@ describe("mergeOrderWithCanvas", () => {
   it("画布顺序去重，空画布时保留原样", () => {
     expect(mergeOrderWithCanvas([], [A, A, B])).toEqual([A, B]);
     expect(mergeOrderWithCanvas([B, A], [])).toEqual([B, A]);
+  });
+
+  it("旧格式的指纹条目对应的卡片已在画布上时不会再插一遍", () => {
+    const sg = canvasNodeId({ name: "🇸🇬 SG 演示 ｜ 1G/2G", key: A });
+    const hk = canvasNodeId({ name: "🇭🇰 HK 演示 ｜ 2G/3G", key: A });
+    const loaded = [
+      { id: sg, key: A },
+      { id: hk, key: A },
+      { id: B, key: B },
+    ];
+    // 旧顺序只有指纹 A；画布已经把三台服务器排成 B / SG / HK
+    expect(mergeOrderWithCanvas([A], [B, sg, hk], loaded)).toEqual([B, sg, hk]);
+  });
+
+  it("画布没显示的旧条目仍按原相对位置插回", () => {
+    const loaded = [
+      { id: A, key: A },
+      { id: C, key: C },
+    ];
+    expect(mergeOrderWithCanvas([A, B, C], [C, A], loaded)).toEqual([B, C, A]);
   });
 });
 
@@ -129,6 +154,17 @@ describe("rebuildCanvasOrder", () => {
     expect(rebuildCanvasOrder([], monitor, [A])).toEqual(["sg", "hk", "us", B]);
     expect(rebuildCanvasOrder([], monitor, [B, A])).toEqual([B, "sg", "hk", "us"]);
   });
+
+  it("逐卡条目精确落到一张卡，不再整组聚拢", () => {
+    // 画布保存的是「名称 + 指纹」条目：把 US 拖到最前，重载后必须仍在最前
+    const monitor = [
+      { id: "sg", key: A },
+      { id: "hk", key: A },
+      { id: "us", key: A },
+      { id: B, key: B },
+    ];
+    expect(rebuildCanvasOrder([], monitor, ["us", "sg", B])).toEqual(["us", "sg", B, "hk"]);
+  });
 });
 
 describe("canvasNodeId", () => {
@@ -140,20 +176,15 @@ describe("canvasNodeId", () => {
   });
 });
 
-describe("canvasOrderToKeys", () => {
-  const monitor = [
-    { id: "sg", key: A },
-    { id: "hk", key: A },
-    { id: B, key: B },
-  ];
-
-  it("同指纹的多张卡折叠成一个条目，位置取第一次出现", () => {
-    expect(canvasOrderToKeys(["hk", "sg", B], monitor)).toEqual([A, B]);
-    expect(canvasOrderToKeys([B, "sg"], monitor)).toEqual([B, A]);
+describe("canvasOrderToEntries", () => {
+  it("逐卡保留顺序，不再按指纹折叠", () => {
+    const sg = canvasNodeId({ name: "🇸🇬 SG 演示 ｜ 1G/2G", key: A });
+    const hk = canvasNodeId({ name: "🇭🇰 HK 演示 ｜ 2G/3G", key: A });
+    expect(canvasOrderToEntries([hk, sg, B, hk])).toEqual([hk, sg, B]);
   });
 
-  it("不认识的展示身份直接丢弃", () => {
-    expect(canvasOrderToKeys(["没有这张卡", B], monitor)).toEqual([B]);
+  it("丢弃格式不合法的条目", () => {
+    expect(canvasOrderToEntries(["没有这张卡", B])).toEqual([B]);
   });
 });
 
