@@ -111,6 +111,57 @@ function isSourceBindingEmpty(subscription: SubscriptionDto, knownIds: Set<strin
   if (subscription.sourceMode !== "explicit") return false;
   return subscription.sourceIds.every((id) => !knownIds.has(id));
 }
+
+/**
+ * 绑定源的一行勾选卡片。
+ *
+ * 普通源与监控源共用同一套视觉，只是分两组渲染：勾选态、悬停态、方形勾选框
+ * 都保持一致，读者不需要为两类源学两套交互。
+ */
+function SourceToggleCard({
+  name,
+  kindLabel,
+  enabled,
+  checked,
+  onToggle,
+}: {
+  name: string;
+  kindLabel: string;
+  enabled: boolean;
+  checked: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-pressed={checked}
+      className={cn(
+        "flex w-full items-center justify-between rounded-xl border px-4 py-3 text-left text-sm transition-[border-color,background-color,color] duration-200",
+        checked
+          ? "border-primary-500/50 bg-primary-500/20 text-fg"
+          : "border-ink/10 bg-ink/5 text-fg-70 hover:border-ink/20 hover:bg-ink/10"
+      )}
+    >
+      <span className="flex min-w-0 items-center gap-2">
+        <span
+          aria-hidden="true"
+          className={cn(
+            "flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors",
+            checked ? "border-primary-500 bg-primary-500/70" : "border-ink/25"
+          )}
+        >
+          {checked ? <Icon icon={Check} size="xs" className="text-fg" /> : null}
+        </span>
+        <span className="min-w-0 truncate">{name}</span>
+      </span>
+      <span className="shrink-0 text-xs text-fg-45">
+        {kindLabel}
+        {enabled ? "" : " · 已停用"}
+      </span>
+    </button>
+  );
+}
 export function SubscriptionsPanel({
   state,
   chains,
@@ -196,6 +247,21 @@ export function SubscriptionsPanel({
   );
   const knownSourceIds = React.useMemo(
     () => new Set(state.sources.map((source) => source.id)),
+    [state.sources]
+  );
+
+  /**
+   * 绑定源列表按类型拆成两组：普通源（远程/手动）在上，监控源在下。
+   *
+   * 监控源产出的是一条条流量信息节点，与真实代理节点不是一回事；混在同一张
+   * 列表里勾选时看不出差别，容易误以为它也是能连的节点。
+   */
+  const boundNormalSources = React.useMemo(
+    () => state.sources.filter((source) => source.kind !== "monitor"),
+    [state.sources]
+  );
+  const boundMonitorSources = React.useMemo(
+    () => state.sources.filter((source) => source.kind === "monitor"),
     [state.sources]
   );
 
@@ -682,44 +748,63 @@ export function SubscriptionsPanel({
                       没有勾选任何源：订阅里只会有一个「{EMPTY_SUBSCRIPTION_NODE_NAME}」提示节点。
                     </InlineNote>
                   ) : null}
-                  {/* 勾选/取消只是改变高亮，不需要进离场动画；FLIP 负责重排 */}
-                  <MotionList as="div" className="grid gap-2" mode="sync">
-                    {state.sources.map((source) => {
-                      const checked = selected.includes(source.id);
-                      return (
-                        <MotionItem as="div" key={source.id} itemKey={source.id}>
-                          <button
-                            type="button"
-                            onClick={() => toggleSource(source.id)}
-                            aria-pressed={checked}
-                            className={cn(
-                              "flex w-full items-center justify-between rounded-xl border px-4 py-3 text-left text-sm transition-[border-color,background-color,color] duration-200",
-                              checked
-                                ? "border-primary-500/50 bg-primary-500/20 text-fg"
-                                : "border-ink/10 bg-ink/5 text-fg-70 hover:border-ink/20 hover:bg-ink/10"
-                            )}
-                          >
-                            <span className="flex items-center gap-2">
-                              <span
-                                aria-hidden="true"
-                                className={cn(
-                                  "flex h-4 w-4 items-center justify-center rounded border transition-colors",
-                                  checked ? "border-primary-500 bg-primary-500/70" : "border-ink/25"
-                                )}
-                              >
-                                {checked ? <Icon icon={Check} size="xs" className="text-fg" /> : null}
-                              </span>
-                              {source.name}
-                            </span>
-                            <span className="text-xs text-fg-45">
-                              {source.kind === "remote" ? "远程" : "手动"}
-                              {source.enabled ? "" : " · 已停用"}
-                            </span>
-                          </button>
-                        </MotionItem>
-                      );
-                    })}
-                  </MotionList>
+                  {/*
+                   * 普通源与监控源分组渲染：监控源产出的是一条条流量信息节点，
+                   * 与真实代理节点不是一回事，混在一张列表里容易被当成同一类东西勾选。
+                   * 分隔条沿用页面既有排版（text-2xs 说明字 + border-ink/10）。
+                   */}
+                  {boundNormalSources.length > 0 ? (
+                    /* 勾选/取消只改变高亮，不需要离场动画；FLIP 负责重排 */
+                    <MotionList as="div" className="grid gap-2" mode="sync">
+                      {boundNormalSources.map((source) => {
+                        const checked = selected.includes(source.id);
+                        return (
+                          <MotionItem as="div" key={source.id} itemKey={source.id}>
+                            <SourceToggleCard
+                              name={source.name}
+                              kindLabel={source.kind === "remote" ? "远程" : "手动"}
+                              enabled={source.enabled}
+                              checked={checked}
+                              onToggle={() => toggleSource(source.id)}
+                            />
+                          </MotionItem>
+                        );
+                      })}
+                    </MotionList>
+                  ) : null}
+
+                  {boundMonitorSources.length > 0 ? (
+                    <div className="space-y-2">
+                      <div
+                        role="separator"
+                        aria-orientation="horizontal"
+                        className="flex items-center gap-3 pt-1"
+                      >
+                        <span aria-hidden="true" className="h-px flex-1 bg-ink/10" />
+                        <span className="shrink-0 text-2xs font-medium text-fg-45">监控源</span>
+                        <span aria-hidden="true" className="h-px flex-1 bg-ink/10" />
+                      </div>
+                      <p className="text-2xs text-fg-45">
+                        监控源产出的是流量信息节点，不是可连接的代理节点。
+                      </p>
+                      <MotionList as="div" className="grid gap-2" mode="sync">
+                        {boundMonitorSources.map((source) => {
+                          const checked = selected.includes(source.id);
+                          return (
+                            <MotionItem as="div" key={source.id} itemKey={source.id}>
+                              <SourceToggleCard
+                                name={source.name}
+                                kindLabel="监控"
+                                enabled={source.enabled}
+                                checked={checked}
+                                onToggle={() => toggleSource(source.id)}
+                              />
+                            </MotionItem>
+                          );
+                        })}
+                      </MotionList>
+                    </div>
+                  ) : null}
                 </>
               )}
             </div>

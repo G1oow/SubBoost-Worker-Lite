@@ -433,6 +433,13 @@ export function SourcesPanel({
   const visibleIds = orderedIds && orderedIds.length === sourceIds.length &&
     orderedIds.every((id) => sourceIds.includes(id)) ? orderedIds : sourceIds;
   const visibleSources = visibleIds.map((id) => sourceById.get(id)!);
+  /**
+   * 监控源与普通源在列表里分段显示。
+   *
+   * 分隔符插在同一个 `SortableList` 内部，而不是拆成两个列表：拖拽排序要跨两类源
+   * 生效（源顺序决定节点顺序），拆开后跨组拖动会失效。分段只影响视觉。
+   */
+  const groupOf = (source: { kind: string }) => (source.kind === "monitor" ? "monitor" : "normal");
   const reorder = async (ids: string[]) => {
     if (!onReorder || reordering) return;
     setOrderedIds(ids);
@@ -475,58 +482,75 @@ export function SourcesPanel({
            * 每行自带边框与圆角，行间用 space-y 分隔，边界清楚。
            */
           <SortableList ids={visibleIds} onReorder={(ids) => void reorder(ids).catch(() => {})} labelOf={(id) => sourceById.get(id)?.name ?? id} disabled={reordering || !onReorder} className="space-y-2.5">
-            {visibleSources.map((source) => {
+            {visibleSources.map((source, index) => {
               const status = statusBySource.get(source.id);
               const renamed = Object.keys(source.nodeRenames ?? {}).length;
+              // 分组切换处插一条分隔：第一项之前不插，避免列表顶部凭空多一条线
+              const prev = index > 0 ? visibleSources[index - 1] : null;
+              const showDivider = prev !== null && groupOf(prev) !== groupOf(source);
               return (
-                <SortableItem key={source.id} id={source.id} label={source.name} disabled={reordering || !onReorder}>
-                  {/* 窄屏改成上下两段：文本一行、操作一行贴右，避免长源名把三个图标挤出屏幕 */}
-                  <div className="group flex flex-col gap-2 rounded-xl border border-card-border bg-surface py-3 pl-9 pr-3 transition-[border-color,background-color] duration-200 hover:border-card-border-hover hover:bg-ink/[0.03] sm:flex-row sm:items-center sm:gap-3 sm:pr-4">
-                    <SortableHandle />
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="truncate text-sm font-medium text-fg">{source.name}</span>
-                        <Badge variant="secondary">
-                          {source.kind === "remote" ? "远程" : source.kind === "monitor" ? "监控" : "手动"}
-                        </Badge>
-                        <Badge variant={source.enabled ? "success" : "outline"}>
-                          {source.enabled ? "启用" : "停用"}
-                        </Badge>
-                        {status?.ok === false ? <Badge variant="destructive">失败</Badge> : null}
+                <React.Fragment key={source.id}>
+                  {showDivider ? (
+                    /* 文字居中：两侧各一条线，把列表切成两段，而不是贴左的小标签 */
+                    <div
+                      role="separator"
+                      aria-orientation="horizontal"
+                      className="flex items-center gap-3 pb-0.5 pt-1.5"
+                    >
+                      <span aria-hidden="true" className="h-px flex-1 bg-ink/10" />
+                      <span className="shrink-0 text-2xs font-medium text-fg-45">监控源</span>
+                      <span aria-hidden="true" className="h-px flex-1 bg-ink/10" />
+                    </div>
+                  ) : null}
+                  <SortableItem key={source.id} id={source.id} label={source.name} disabled={reordering || !onReorder}>
+                    {/* 窄屏改成上下两段：文本一行、操作一行贴右，避免长源名把三个图标挤出屏幕 */}
+                    <div className="group flex flex-col gap-2 rounded-xl border border-card-border bg-surface py-3 pl-9 pr-3 transition-[border-color,background-color] duration-200 hover:border-card-border-hover hover:bg-ink/[0.03] sm:flex-row sm:items-center sm:gap-3 sm:pr-4">
+                      <SortableHandle />
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="truncate text-sm font-medium text-fg">{source.name}</span>
+                          <Badge variant="secondary">
+                            {source.kind === "remote" ? "远程" : source.kind === "monitor" ? "监控" : "手动"}
+                          </Badge>
+                          <Badge variant={source.enabled ? "success" : "outline"}>
+                            {source.enabled ? "启用" : "停用"}
+                          </Badge>
+                          {status?.ok === false ? <Badge variant="destructive">失败</Badge> : null}
+                        </div>
+                        <p className="flex flex-wrap items-center gap-x-2 text-2xs text-fg-45">
+                          <span className="tabular-nums">{status?.nodeCount ?? "-"} 个节点</span>
+                          {renamed > 0 ? <span>· 已改名 {renamed} 个</span> : null}
+                        </p>
                       </div>
-                      <p className="flex flex-wrap items-center gap-x-2 text-2xs text-fg-45">
-                        <span className="tabular-nums">{status?.nodeCount ?? "-"} 个节点</span>
-                        {renamed > 0 ? <span>· 已改名 {renamed} 个</span> : null}
-                      </p>
+                      <div className="flex shrink-0 items-center gap-1 self-end sm:self-auto">
+                        <IconButton
+                          label={`查看 ${source.name} 的节点`}
+                          variant="ghost"
+                          onClick={() => void openNodes(source).catch(() => {})}
+                          className="min-h-9 min-w-9"
+                        >
+                          <Icon icon={Network} />
+                        </IconButton>
+                        <IconButton
+                          label={`编辑 ${source.name}`}
+                          variant="ghost"
+                          onClick={() => openEdit(source)}
+                          className="min-h-9 min-w-9"
+                        >
+                          <Icon icon={Pencil} />
+                        </IconButton>
+                        <IconButton
+                          label={`删除 ${source.name}`}
+                          variant="ghost"
+                          onClick={() => handleDelete(source)}
+                          className="min-h-9 min-w-9"
+                        >
+                          <Icon icon={Trash2} />
+                        </IconButton>
+                      </div>
                     </div>
-                    <div className="flex shrink-0 items-center gap-1 self-end sm:self-auto">
-                      <IconButton
-                        label={`查看 ${source.name} 的节点`}
-                        variant="ghost"
-                        onClick={() => void openNodes(source).catch(() => {})}
-                        className="min-h-9 min-w-9"
-                      >
-                        <Icon icon={Network} />
-                      </IconButton>
-                      <IconButton
-                        label={`编辑 ${source.name}`}
-                        variant="ghost"
-                        onClick={() => openEdit(source)}
-                        className="min-h-9 min-w-9"
-                      >
-                        <Icon icon={Pencil} />
-                      </IconButton>
-                      <IconButton
-                        label={`删除 ${source.name}`}
-                        variant="ghost"
-                        onClick={() => handleDelete(source)}
-                        className="min-h-9 min-w-9"
-                      >
-                        <Icon icon={Trash2} />
-                      </IconButton>
-                    </div>
-                  </div>
-                </SortableItem>
+                  </SortableItem>
+                </React.Fragment>
               );
             })}
           </SortableList>
@@ -629,7 +653,7 @@ export function SourcesPanel({
                     <>
                       {/* 与「绑定源」列表同一种勾选卡片：方形勾选框 + 整行可点 + 高亮态，
                           裸 checkbox 与项目其它表单控件不是一套视觉 */}
-                      <ul className="max-h-56 space-y-1.5 overflow-y-auto">
+                      <ul className="stable-scrollbar max-h-56 space-y-1.5 overflow-y-auto">
                         {monitorPreview.servers.map((server) => {
                           const checked = parseServerIdsInput(draft.monitorServerIds).includes(
                             server.id
