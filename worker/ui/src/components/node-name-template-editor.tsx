@@ -22,11 +22,14 @@ const VARIABLE_LABEL: Record<NodeNameTemplateVariable, string> = {
   name: "节点名",
   protocol: "代理协议",
   ip: "IP",
+  domain: "域名",
   server: "服务器",
   port: "端口",
   sourceName: "源名称",
   flag: "地区国旗",
   region: "地区名称",
+  regionCode: "地区码",
+  index: "序号",
 };
 
 /** 预览里最多对比多少行，够看出效果又不至于把弹窗撑长 */
@@ -138,8 +141,9 @@ export function NodeNameTemplateEditor({
         <div className="min-w-0">
           <p className="text-sm font-medium text-fg-80">命名模板</p>
           <p className="mt-0.5 text-2xs text-fg-45">
-            一条模板套给该源全部节点；留空表示不改名。{"{flag}"} 与 {"{region}"} 先按 IP
-            归属地判断，查不到（域名节点、IPv6）时用节点名里的国旗或地区码。
+            一条模板套给该源全部节点；留空表示不改名。{"{flag}"}、{"{region}"} 与{" "}
+            {"{regionCode}"} 先按 IP 归属地判断，查不到（域名节点、IPv6）时用节点名里的地区码；
+            {"{index}"} 是源内序号，写成 {"{index:2}"} 会补成 01。
           </p>
         </div>
         <Badge variant="outline" className="shrink-0">
@@ -153,7 +157,7 @@ export function NodeNameTemplateEditor({
             ref={inputRef}
             value={template}
             onChange={(event) => onChange(event.target.value)}
-            placeholder="例如：{protocol}-{ip}:{port} {name}"
+            placeholder="例如：{flag}{regionCode}{index:2} {name}"
             aria-label="节点命名模板"
             aria-invalid={!validation.ok}
             className="h-9 flex-1 font-mono text-base sm:h-8 sm:text-xs"

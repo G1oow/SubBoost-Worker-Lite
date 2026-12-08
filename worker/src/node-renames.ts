@@ -69,6 +69,21 @@ export function applyNodeRenames(node: ParsedNode, renames?: NodeRenames): Parse
 export type ResolvedNodeNames = Map<string, { name: string; source: "manual" | "template" }>;
 
 /**
+ * `{index}` 的编号表：按**源内完整顺序**从 1 编起，键同 `nodeOrderEntry`。
+ *
+ * 不直接用 `applyNodeNameTemplate` 的批内下标：那里拿到的是剔除手动改名后的候选列表，
+ * 用户给某个节点改名就会让后面所有节点的编号整体前移，名字跟着全变。
+ */
+function sourceIndices(nodes: readonly ParsedNode[]): Map<string, number> {
+  const indices = new Map<string, number>();
+  nodes.forEach((node, position) => {
+    const key = nodeOrderEntry(node);
+    if (!indices.has(key)) indices.set(key, position + 1);
+  });
+  return indices;
+}
+
+/**
  * `ipCountry` 默认用仓库内置的离线 IP 库；单测传伪造实现，避免把真实公网 IP 写进用例。
  */
 export function resolveNodeNames(
@@ -107,7 +122,8 @@ export function resolveNodeNames(
     nodeOrderEntry,
     manualNames,
     sourceName,
-    ipCountry
+    ipCountry,
+    hasTemplate ? sourceIndices(nodes) : undefined
   );
   for (const [key, hit] of result.hits) {
     if (!hit.applied) continue;

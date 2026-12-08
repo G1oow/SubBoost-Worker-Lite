@@ -20,7 +20,7 @@ import { TokenGate } from "./token-gate";
 import type { AppState, DashboardStats, SourceNodesResponse } from "../lib/types";
 
 const STATE: AppState = {
-  app: { name: "SubBoost Lite", version: "1.12.12" },
+  app: { name: "SubBoost Lite", version: "1.13.0" },
   sources: [
     {
       id: "s1",
@@ -93,7 +93,7 @@ describe("admin UI rendering", () => {
       )
     );
     expect(html).toContain("SubBoost Lite");
-    expect(html).toContain("v1.12.12");
+    expect(html).toContain("v1.13.0");
     expect(html).toContain("content");
   });
 
@@ -757,7 +757,7 @@ describe("dashboard and node rename rendering", () => {
       })
     );
     expect(html).toContain("命名模板");
-    // 八个变量按钮
+    // 十一个变量按钮
     expect(html).toContain("代理协议");
     expect(html).toContain("IP");
     expect(html).toContain("端口");
@@ -766,10 +766,27 @@ describe("dashboard and node rename rendering", () => {
     expect(html).toContain("源名称");
     expect(html).toContain("地区国旗");
     expect(html).toContain("地区名称");
+    expect(html).toContain("地区码");
+    expect(html).toContain("序号");
     expect(html).toContain("{region}");
     // 内联预览：所有节点都改名，并显示前后对比
     expect(html).toContain("改名 2 个节点");
     expect(html).toContain("ss-8388 香港 01");
+  });
+
+  it("previews {regionCode} and the padded {index:2} the way the worker renders them", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(NodeNameTemplateEditor, {
+        template: "{regionCode}{index:2} {name}",
+        onChange: () => {},
+        nodes: [
+          { key: "0123456789abcdef", name: "HK 香港 01", originName: "HK 香港 01", type: "ss", renamed: false },
+          { key: "fedcba9876543210", name: "JP 东京 02", originName: "JP 东京 02", type: "vless", renamed: false },
+        ],
+      })
+    );
+    expect(html).toContain("HK01 HK 香港 01");
+    expect(html).toContain("JP02 JP 东京 02");
   });
 
   it("renders an empty state when the template is blank", () => {

@@ -35,11 +35,14 @@ export const NODE_NAME_TEMPLATE_VARIABLES = [
   "name",
   "protocol",
   "ip",
+  "domain",
   "server",
   "port",
   "sourceName",
   "flag",
   "region",
+  "regionCode",
+  "index",
 ] as const;
 
 /**
@@ -56,6 +59,8 @@ export type NodeNameTemplateVariable = (typeof NODE_NAME_TEMPLATE_VARIABLES)[num
 export const NODE_NAME_TEMPLATE_MAX_LENGTH = 200;
 /** 渲染结果的长度上限，与 MAX_NODE_NAME_LENGTH 保持一致 */
 export const NODE_NAME_TEMPLATE_MAX_NAME_LENGTH = 120;
+/** `{index:N}` 的补零位数上限：6 位足够排到十万级，也不至于写出难认的数字 */
+export const NODE_NAME_TEMPLATE_MAX_INDEX_WIDTH = 6;
 
 export type NodeNameTemplateValues = Record<NodeNameTemplateVariable, string>;
 
@@ -80,12 +85,15 @@ export type NodeNameTemplateHit = {
 
 // IPv4 逐段写开：嵌套量词对内置正则也没必要，线性写法更快也更好读
 const IPV4_PATTERN = /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
+// 域名只做「主机名形态」判断：字母、数字、点与连字符，认不准的宁可不给
+const HOSTNAME_PATTERN = /^[A-Za-z0-9.-]+$/;
 // IPv6 只做「像不像」的宽松判断：十六进制与冒号，且不止一个冒号。够覆盖 ::1 / 2001:db8::1
 const IPV6_CHARS_PATTERN = /^[0-9a-f:]+$/i;
 const PORT_PATTERN = /^\d+$/;
 const REGION_CODE_ONLY_PATTERN = /^[A-Z]{2}$/;
-// 变量名允许大小写混写，`{sourceName}` 是驼峰，不能只吃小写
-const VARIABLE_PATTERN = /\{([A-Za-z]+)\}/g;
+// 变量名允许大小写混写，`{sourceName}` 是驼峰，不能只吃小写；
+// 末尾的 `:N` 是补零位数，只有 `{index}` 用得上，别的变量带位数会被校验拦下
+const VARIABLE_PATTERN = /\{([A-Za-z]+)(?::(\d*))?\}/g;
 // 国旗 emoji 由两个 Regional Indicator 组成，需要 u 标志才能按码点匹配
 const FLAG_EMOJI_PATTERN = /\p{Regional_Indicator}{2}/u;
 // 没有 emoji 时退而找独立的两位地区码（JP / HK …）；机场名里这种独立两字母词基本就是地区码
@@ -194,6 +202,19 @@ export function resolveNodeRegion(
 }
 
 /**
+ * `{regionCode}`：两位地区码（HK / JP / US），取值顺序与 `{flag}` / `{region}` 一致。
+ *
+ * 同一个码位有三种输出：`{flag}` 给 emoji、`{region}` 给中文、这里给短代号，
+ * 「HK01」这类编号命名要靠它。取不到时返回空串，界面按「变量取不到值」提示。
+ */
+export function resolveNodeRegionCode(
+  params: { ip: string; name: string },
+  lookupIpCountry?: NodeIpCountryLookup
+): string {
+  return countryCodeFromIp(params.ip, lookupIpCountry) || extractNodeRegionCode(params.name);
+}
+
+/**
  * 从服务器字段里取出 IP。
  *
  * 域名不匹配（`{ip}` 置空），此时该用 `{server}`——两者分开正是为了让
@@ -211,6 +232,19 @@ export function extractNodeIp(server: string): string {
   return colons >= 2 ? value : "";
 }
 
+/**
+ * 从服务器字段里取出域名，与 `{ip}` 互补。
+ *
+ * IP 节点上 `{domain}` 为空、域名节点上 `{ip}` 为空，于是「按 IP 命名」与
+ * 「按域名命名」两种模板各自只在自己认得的节点上生效。带端口、IPv6 方括号
+ * 与认不出形态的值一律置空，不猜。
+ */
+export function extractNodeDomain(server: string): string {
+  const value = server.trim();
+  if (!value || value.includes(":") || extractNodeIp(value)) return "";
+  return HOSTNAME_PATTERN.test(value) ? value : "";
+}
+
 function extractPort(port: unknown): string {
   if (typeof port === "number" && Number.isFinite(port)) return String(port);
   if (typeof port === "string") {
@@ -221,32 +255,44 @@ function extractPort(port: unknown): string {
 }
 
 /**
- * 取出模板可用的变量值；端口统一转字符串，取不到的为空串。
+ * 取出模板可用的变量值；端口与序号统一转字符串，取不到的为空串。
  *
  * `sourceName` 来自源记录而非节点：生成时按源传进来，所以同一个节点在不同源里
  * 会得到不同的 `{sourceName}`——这正是它和 `{name}` 的区别。
  *
  * `lookupIpCountry` 由调用方注入（Worker 传离线库、管理端预览传接口带回的国家码），
  * 不传时 `{flag}` 退化为纯名字推断。
+ *
+ * `index` 是调用方算好的源内序号（1 起）。不传时 `{index}` 为空并记为缺失，
+ * 而不是凭空编一个 1——预览与生成都必须用同一份编号，宁可提示也不要错位。
  */
 export function nodeNameTemplateValues(
   node: unknown,
   sourceName?: string,
-  lookupIpCountry?: NodeIpCountryLookup
+  lookupIpCountry?: NodeIpCountryLookup,
+  index?: number
 ): NodeNameTemplateValues {
   const record = (node ?? {}) as Record<string, unknown>;
   const server = readString(record, "server");
   const originName = readString(record, "name");
   const ip = extractNodeIp(server);
+  // `{flag}` / `{region}` / `{regionCode}` 共用同一套「先 IP 后名字」的判定，只差输出形态
+  const regionCode = resolveNodeRegionCode({ ip, name: originName }, lookupIpCountry);
   return {
     name: originName,
     protocol: readString(record, "type").trim(),
     ip,
+    domain: extractNodeDomain(server),
     server: server.trim(),
     port: extractPort(record.port),
     sourceName: typeof sourceName === "string" ? sourceName.trim() : "",
-    flag: resolveNodeFlag({ ip, name: originName }, lookupIpCountry),
-    region: resolveNodeRegion({ ip, name: originName }, lookupIpCountry),
+    flag: regionCodeToFlag(regionCode),
+    region: zhCountryName(regionCode),
+    regionCode,
+    index:
+      typeof index === "number" && Number.isFinite(index) && index > 0
+        ? String(Math.trunc(index))
+        : "",
   };
 }
 
@@ -255,26 +301,31 @@ export function nodeNameTemplateValues(
  *
  * 空值置空并记进 `missing`，整名 trim 后为空则回退原名——模板写错或字段缺失时
  * 宁可保留原名，也不要把「空名字」或残缺分隔符写进生成的 YAML。
+ *
+ * `index` 由调用方按源内顺序给出，可用 `{index:2}` 左补零；不传时该变量为空。
  */
 export function renderNodeNameTemplate(
   node: unknown,
   template: string | undefined,
   sourceName?: string,
-  lookupIpCountry?: NodeIpCountryLookup
+  lookupIpCountry?: NodeIpCountryLookup,
+  index?: number
 ): NodeNameTemplateRender {
-  const values = nodeNameTemplateValues(node, sourceName, lookupIpCountry);
+  const values = nodeNameTemplateValues(node, sourceName, lookupIpCountry, index);
   const origin = values.name;
   const raw = typeof template === "string" ? template.trim() : "";
   if (!raw) return { name: origin, missing: [], applied: false };
 
   const missing = new Set<NodeNameTemplateVariable>();
   const rendered = raw
-    .replace(VARIABLE_PATTERN, (whole, key: string) => {
+    .replace(VARIABLE_PATTERN, (whole, key: string, width?: string) => {
       const variable = resolveVariable(key);
       if (!variable) return whole;
       const value = values[variable];
       if (!value) missing.add(variable);
-      return value;
+      // `{index:2}` 左补零：序号是唯一带「位数」语义的变量，其余变量带位数在校验里被拒
+      const pad = variable === "index" ? Number(width) : 0;
+      return value && pad > 0 ? value.padStart(pad, "0") : value;
     })
     .trim();
 
@@ -303,9 +354,24 @@ export function validateNodeNameTemplate(value: unknown): NodeNameTemplateValida
   }
 
   for (const match of template.matchAll(VARIABLE_PATTERN)) {
-    if (!resolveVariable(match[1])) {
+    const variable = resolveVariable(match[1]);
+    if (!variable) {
       const available = NODE_NAME_TEMPLATE_VARIABLES.map((name) => `{${name}}`).join(" ");
       return { ok: false, message: `未知变量 {${match[1]}}，可用变量：${available}` };
+    }
+    // 位数只对序号有意义（`{index:2}` 补成 01）。别的变量带位数直接报错，
+    // 否则用户会以为 `{name:2}` 会截断或补齐，实际什么都不做。
+    const width = match[2];
+    if (width === undefined) continue;
+    if (variable !== "index") {
+      return { ok: false, message: `只有 {index} 支持补零位数，例如 {index:2}` };
+    }
+    const digits = Number(width);
+    if (!Number.isInteger(digits) || digits < 1 || digits > NODE_NAME_TEMPLATE_MAX_INDEX_WIDTH) {
+      return {
+        ok: false,
+        message: `补零位数必须是 1–${NODE_NAME_TEMPLATE_MAX_INDEX_WIDTH}，例如 {index:2}`,
+      };
     }
   }
 
@@ -316,7 +382,10 @@ export function validateNodeNameTemplate(value: unknown): NodeNameTemplateValida
  *
  * `reserved` 是已被占用的名字（典型是逐节点手动改名），模板产物不会顶掉它们；
  * `sourceName` 供 `{sourceName}` 使用，按源传入（同一个节点在不同源里取值不同）；
- * `lookupIpCountry` 供 `{flag}` 使用，由调用方注入（见 `nodeNameTemplateValues`）。
+ * `lookupIpCountry` 供 `{flag}` / `{region}` / `{regionCode}` 使用，由调用方注入
+ * （见 `nodeNameTemplateValues`）；`indices` 是 `{index}` 的序号表（键同 `keyOf`），
+ * 不传就按本批位置从 1 编起。生成链路会把被手动改名挤掉的节点也留在表里，
+ * 所以改一个名字不会让后面节点的编号整体前移。
  * 没被模板改动的节点保持原名，即使重名也不加后缀。
  *
  * **信息节点不参与模板求值**：`剩余流量：…` 这类节点的语义就写在前缀里，一旦被模板
@@ -329,7 +398,8 @@ export function applyNodeNameTemplate<T>(
   keyOf: (node: T) => string,
   reserved?: Iterable<string>,
   sourceName?: string,
-  lookupIpCountry?: NodeIpCountryLookup
+  lookupIpCountry?: NodeIpCountryLookup,
+  indices?: ReadonlyMap<string, number>
 ): { nodes: T[]; hits: Map<string, NodeNameTemplateHit>; hitCount: number } {
   const hits = new Map<string, NodeNameTemplateHit>();
   const raw = typeof template === "string" ? template.trim() : "";
@@ -339,11 +409,21 @@ export function applyNodeNameTemplate<T>(
     isSubscriptionInfoNodeName(readString(node as Record<string, unknown>, "name"));
 
   const usedNames = new Set<string>(reserved ?? []);
-  const renders = nodes.map((node) => ({
-    node,
-    infoNode: isInfoNode(node),
-    render: renderNodeNameTemplate(node, raw, sourceName, lookupIpCountry),
-  }));
+  const renders = nodes.map((node, position) => {
+    const key = keyOf(node);
+    return {
+      node,
+      key,
+      infoNode: isInfoNode(node),
+      render: renderNodeNameTemplate(
+        node,
+        raw,
+        sourceName,
+        lookupIpCountry,
+        indices?.get(key) ?? position + 1
+      ),
+    };
+  });
   // 先占位「不会被模板改动的名字」，避免模板产物抢走别人的原名。
   // 信息节点占的是它自己的原名（它原样输出），不是模板给它算出来的名字——
   // 用 render.name 占位会让模板产物凭空跳到 (2)。
@@ -357,21 +437,21 @@ export function applyNodeNameTemplate<T>(
 
   const next: T[] = [];
   let hitCount = 0;
-  for (const { node, infoNode, render } of renders) {
+  for (const { node, key, infoNode, render } of renders) {
     const before = readString(node as Record<string, unknown>, "name");
     // 信息节点原样输出：它的名字是跨模块契约，不是可装饰的显示名
     if (infoNode || !render.applied) {
       next.push(node);
       // 名字没变但有空变量时也要记一笔：界面上要提示「这个节点的 {ip} 为空」
       if (!infoNode && render.missing.length > 0) {
-        hits.set(keyOf(node), { before, after: before, missing: render.missing, applied: false });
+        hits.set(key, { before, after: before, missing: render.missing, applied: false });
       }
       continue;
     }
     const uniqueName = makeUniqueName(render.name, usedNames);
     usedNames.add(uniqueName);
     hitCount += 1;
-    hits.set(keyOf(node), { before, after: uniqueName, missing: render.missing, applied: true });
+    hits.set(key, { before, after: uniqueName, missing: render.missing, applied: true });
     next.push(
       uniqueName === before
         ? node

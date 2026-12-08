@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   applyNodeNameTemplate,
+  extractNodeDomain,
   extractNodeFlag,
   extractNodeIp,
   extractNodeRegionCode,
@@ -52,16 +53,19 @@ describe("extractNodeIp", () => {
 });
 
 describe("nodeNameTemplateValues", () => {
-  it("exposes the eight template variables", () => {
+  it("exposes every template variable", () => {
     expect(nodeNameTemplateValues(node(), "机场 A")).toEqual({
       name: "香港 01",
       protocol: "vless",
       ip: "198.51.100.10",
+      domain: "",
       server: "198.51.100.10",
       port: "443",
       sourceName: "机场 A",
       flag: "",
       region: "",
+      regionCode: "",
+      index: "",
     });
   });
   it("leaves {ip} empty for a domain but keeps {server}", () => {
@@ -410,5 +414,100 @@ describe("{region} 输出中文地区名", () => {
   it("treats a missing node object as empty values", () => {
     expect(nodeNameTemplateValues(undefined)).toMatchObject({ name: "", ip: "", region: "", flag: "" });
     expect(renderNodeNameTemplate(null, "{region}{name}").name).toBe("");
+  });
+});
+
+describe("{domain} 与 {regionCode}", () => {
+  const ipCountry = (ip: string) => (ip === "198.51.100.10" ? "JP" : "");
+
+  it("takes the domain only from a hostname, never from an IP", () => {
+    expect(extractNodeDomain("example.org")).toBe("example.org");
+    expect(extractNodeDomain("198.51.100.10")).toBe("");
+    expect(extractNodeDomain("[2001:db8::1]")).toBe("");
+    expect(extractNodeDomain("example.org:443")).toBe("");
+    expect(extractNodeDomain("")).toBe("");
+  });
+
+  it("renders {domain} on domain nodes and reports it missing on IP nodes", () => {
+    expect(renderNodeNameTemplate(node({ server: "example.org" }), "{domain}").name).toBe("example.org");
+    expect(nodeNameTemplateValues(node({ server: "example.org" })).domain).toBe("example.org");
+    expect(nodeNameTemplateValues(node()).domain).toBe("");
+
+    const domainNode = renderNodeNameTemplate(node({ server: "example.org" }), "{ip}{name}");
+    expect(domainNode.name).toBe("香港 01");
+    expect(domainNode.missing).toEqual(["ip"]);
+
+    const ipNode = renderNodeNameTemplate(node(), "{domain}{name}");
+    expect(ipNode.name).toBe("香港 01");
+    expect(ipNode.missing).toEqual(["domain"]);
+  });
+
+  it("derives {regionCode} from the IP first, then from the node name", () => {
+    expect(
+      renderNodeNameTemplate(node({ name: "香港 01" }), "{regionCode}", undefined, ipCountry).name
+    ).toBe("JP");
+    expect(
+      renderNodeNameTemplate(node({ name: "HK 香港 01", server: "example.org" }), "{regionCode}").name
+    ).toBe("HK");
+    expect(
+      renderNodeNameTemplate(node({ name: "🇸🇬 新加坡 01", server: "example.org" }), "{regionCode}")
+        .name
+    ).toBe("SG");
+
+    const missing = renderNodeNameTemplate(
+      node({ name: "东京 01", server: "example.org" }),
+      "{regionCode}{name}"
+    );
+    expect(missing.name).toBe("东京 01");
+    expect(missing.missing).toEqual(["regionCode"]);
+  });
+
+  it("keeps {flag} / {region} / {regionCode} on the same region code", () => {
+    const values = nodeNameTemplateValues(node({ name: "东京 01" }), undefined, ipCountry);
+    expect(values.regionCode).toBe("JP");
+    expect(values.region).toBe("日本");
+    expect(values.flag).toBe("🇯🇵");
+  });
+});
+
+describe("{index} 源内序号", () => {
+  it("numbers nodes from 1 in the batch order", () => {
+    const nodes = [node({ name: "A" }), node({ name: "B" }), node({ name: "C" })];
+    const result = applyNodeNameTemplate(nodes, "{index}-{name}", keyOf);
+    expect(result.nodes.map((item) => item.name)).toEqual(["1-A", "2-B", "3-C"]);
+  });
+
+  it("pads the number to the requested width", () => {
+    expect(renderNodeNameTemplate(node(), "{index:2}", undefined, undefined, 7).name).toBe("07");
+    expect(renderNodeNameTemplate(node(), "{index:3}", undefined, undefined, 7).name).toBe("007");
+    expect(renderNodeNameTemplate(node(), "{index:1}", undefined, undefined, 7).name).toBe("7");
+  });
+
+  it("prefers the numbering map over the batch position", () => {
+    const nodes = [node({ name: "A" }), node({ name: "B" }), node({ name: "C" })];
+    const result = applyNodeNameTemplate(
+      nodes,
+      "{index}",
+      keyOf,
+      [],
+      undefined,
+      undefined,
+      new Map([["A", 5]])
+    );
+    expect(result.nodes.map((item) => item.name)).toEqual(["5", "2", "3"]);
+  });
+
+  it("reports {index} missing when no caller supplied a number", () => {
+    const result = renderNodeNameTemplate(node(), "{index}{name}");
+    expect(result.name).toBe("香港 01");
+    expect(result.missing).toEqual(["index"]);
+  });
+
+  it("validates the padding width and who may use it", () => {
+    expect(validateNodeNameTemplate("{index:2}")).toEqual({ ok: true, template: "{index:2}" });
+    expect(validateNodeNameTemplate("{index:0}").ok).toBe(false);
+    expect(validateNodeNameTemplate("{index:7}").ok).toBe(false);
+    expect(validateNodeNameTemplate("{index:}").ok).toBe(false);
+    expect(validateNodeNameTemplate("{name:2}").ok).toBe(false);
   });
 });
