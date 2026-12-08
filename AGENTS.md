@@ -204,6 +204,18 @@ node scripts/check-version.cjs --set 0.2.0 --dry-run   # 只预览
 
 公告正文用中文，只写用户可见的影响，不写内部重构细节。正文同样受下文「脱敏红线」约束。
 
+#### 标题格式：Release 标题只放版本号（强制）
+
+GitHub Release 的标题**只允许是版本号本身**（`v1.12.5`），不允许带破折号、冒号、
+空格或任何「一句话主题」。以前写的 `v1.11.5 — 删源后订阅绑定立即同步` 这类标题
+一律不再使用。
+
+- 想给读者的一句话总标题，写进**发行说明正文的第一行**，用一级标题（`# v1.12.5 服务器监控源`），
+  再接下面的分区条目。
+- 标题保持机器可读：Release 列表、`gh release list`、RSS 与第三方订阅都按标题对齐版本号，
+  混进主题会让版本号不再是主键，补发历史公告时也容易和 tag 对不上。
+- 版本号与 tag 名一致（`v<version>`），与 README 徽章、`package.json` 同一来源。
+
 #### 正文风格：精炼短文（强制）
 
 `release-notes` 只负责筛「哪些改动值得写」，筛完必须再压成精炼短文，长段落公告一律不合格。
@@ -220,6 +232,8 @@ node scripts/check-version.cjs --set 0.2.0 --dry-run   # 只预览
 正例（本仓库 `v1.11.5` 公告）：
 
 ```markdown
+# v1.11.5 订阅绑定同步与交互修复
+
 - **清理过期订阅绑定**：删除数据源后，`PUT /api/sources` 在保存响应中带回剔除失效绑定后的订阅，前端即时同步；源全删的订阅仍保持指定源的空绑定，不退回全量源。
 
 - **自动化生成与刷新**：源删除后，关联订阅在同一次自动刷新中重新生成，并同步更新状态页的节点数与刷新结果，无需手动二次刷新。
@@ -238,7 +252,8 @@ $notes   = "$env:PI_SCRATCH_DIR\notes\v$version.md"   # 先写成 UTF-8 无 BOM 
 # --target 必须是完整 SHA：7 位短 SHA 会被 GitHub 以 422 target_commitish invalid 拒绝
 $sha = (git rev-parse 'HEAD^{commit}').Trim()
 
-gh release create "v$version" --target $sha --title "v$version — 一句话主题" --notes-file $notes
+# --title 只给版本号，不要带破折号与主题：总标题写在正文第一行
+gh release create "v$version" --target $sha --title "v$version" --notes-file $notes
 ```
 
 两个坑：
