@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isSubscriptionInfoNodeName } from "./info-node-name";
+import { isSubscriptionInfoNodeName, monitorNameCore } from "./info-node-name";
 import {
   buildMonitorTrafficNodes,
   computeTrafficUsageBytes,
@@ -8,6 +8,7 @@ import {
   formatTrafficBytesCompact,
   GB,
   MAX_MONITOR_NODES,
+  MONITOR_SERVER_ID_KEY,
   parseTrafficLimitGb,
   normalizeRegionCode,
   regionFlag,
@@ -212,6 +213,12 @@ describe("info node recognition", () => {
     expect(isSubscriptionInfoNodeName("剩余流量：10 GB")).toBe(true);
     expect(isSubscriptionInfoNodeName("流量：67.6G/250G 🇸🇬名称")).toBe(true);
   });
+
+  it("strips the traffic tail so old whitelist values survive a refresh", () => {
+    expect(monitorNameCore("🇸🇬 SG 演示 01 ｜ 69.9G/250G")).toBe("🇸🇬 SG 演示 01");
+    expect(monitorNameCore("HK 01 ｜ 专线")).toBe("HK 01");
+    expect(monitorNameCore("  没有尾巴  ")).toBe("没有尾巴");
+  });
 });
 
 describe("buildMonitorTrafficNodes", () => {
@@ -234,6 +241,12 @@ describe("buildMonitorTrafficNodes", () => {
     const nodes = buildMonitorTrafficNodes(servers, { serverIds: ["b"] });
     expect(nodes).toHaveLength(1);
     expect(nodes[0].name).toContain("服务器 B");
+  });
+
+  it("carries the upstream server id so rename/order identity survives traffic refreshes", () => {
+    const nodes = buildMonitorTrafficNodes(servers);
+    expect((nodes[0] as unknown as Record<string, unknown>)[MONITOR_SERVER_ID_KEY]).toBe("a");
+    expect((nodes[1] as unknown as Record<string, unknown>)[MONITOR_SERVER_ID_KEY]).toBe("b");
   });
 
   it("caps the node count", () => {

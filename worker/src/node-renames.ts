@@ -1,5 +1,5 @@
 import { isSubscriptionInfoNodeName } from "@subboost/core/subscription/info-node-name";
-import { getNodeOriginName, getNodeSourceIds } from "@subboost/core/subscription/node-source-state";
+import { getNodeOriginName, getNodeSourceIds, ORIGIN_NAME_KEY } from "@subboost/core/subscription/node-source-state";
 import { applyNodeNameTemplate } from "@subboost/core/node-name-template";
 import { lookupIpCountry, type IpCountryLookup } from "@subboost/core/geo/ip-country";
 import type { ParsedNode } from "@subboost/core/types/node";
@@ -17,13 +17,40 @@ import {
  * 两边必须同一套实现，否则「改名后链引用失效」。实现放在 core 的 node-rename-key。
  */
 export { hashNodeKey, isRenameKey, nodeRenameKey } from "@subboost/core/node-rename-key";
-import { isRenameKey, nodeRenameKey } from "@subboost/core/node-rename-key";
+import { nodeRenameKey } from "@subboost/core/node-rename-key";
+import {
+  NODE_ORDER_ENTRY_SEPARATOR,
+  isNodeOrderEntry,
+  nodeOrderEntry,
+} from "@subboost/core/subscription/node-order";
+
+/**
+ * 读改名时用的键。
+ *
+ * 监控节点现在用 `monitor:<服务器 id>`，更早的版本用「原名 + NUL + 指纹」。
+ * 新键没有命中时回退到旧键，用户升级前的整源改名不会失效。
+ */
+function renameLookupKey(node: ParsedNode, renames?: NodeRenames): string {
+  const entry = nodeOrderEntry(node);
+  if (!renames || entry === "") return entry;
+  if (renames[entry] !== undefined) return entry;
+  const name = getNodeOriginName(node).trim();
+  if (!isSubscriptionInfoNodeName(name)) return entry;
+  const legacy = `${name}${NODE_ORDER_ENTRY_SEPARATOR}${nodeRenameKey(node)}`;
+  return renames[legacy] !== undefined ? legacy : entry;
+}
 
 export function applyNodeRenames(node: ParsedNode, renames?: NodeRenames): ParsedNode {
   if (!renames) return node;
-  const next = renames[nodeRenameKey(node)];
+  const next = renames[renameLookupKey(node, renames)];
   if (!next || next === node.name) return node;
-  return { ...(node as unknown as Record<string, unknown>), name: next } as unknown as ParsedNode;
+  const record = node as unknown as Record<string, unknown>;
+  // 记下原名：改名键与排序条目都用 `_originName`，不写这一笔改了名键就漂了
+  return {
+    ...record,
+    [ORIGIN_NAME_KEY]: getNodeOriginName(node),
+    name: next,
+  } as unknown as ParsedNode;
 }
 
 /**
@@ -56,12 +83,14 @@ export function resolveNodeNames(
   const hasTemplate = typeof template === "string" && template.trim().length > 0;
   if (!hasRenames && !hasTemplate) return resolved;
 
-  // 手动改名先落位：既是最终结果，也是模板去重时要避开的已占用名字
+  // 手动改名先落位：既是最终结果，也是模板去重时要避开的已占用名字。
+  // 键用节点身份（`nodeOrderEntry`）而不是纯指纹：监控信息节点指纹相同，
+  // 用指纹只能整源共用一个名字，没法给某一台服务器单独命名。
   const manualKeys = new Set<string>();
   const manualNames = new Set<string>();
   for (const node of nodes) {
-    const key = nodeRenameKey(node);
-    const next = renames?.[key];
+    const key = nodeOrderEntry(node);
+    const next = renames?.[renameLookupKey(node, renames)];
     if (!next || next === nodeOriginName(node)) continue;
     manualKeys.add(key);
     manualNames.add(next);
@@ -71,11 +100,11 @@ export function resolveNodeNames(
   // 手动改名过的节点不参与模板求值：否则它们会先占掉一个去重后缀，
   // 让真正用模板命名的节点凭空跳到 (3)。模板只处理「还没被手动指定」的节点。
   const candidates =
-    manualKeys.size > 0 ? nodes.filter((node) => !manualKeys.has(nodeRenameKey(node))) : nodes;
+    manualKeys.size > 0 ? nodes.filter((node) => !manualKeys.has(nodeOrderEntry(node))) : nodes;
   const result = applyNodeNameTemplate(
     candidates,
     template,
-    nodeRenameKey,
+    nodeOrderEntry,
     manualNames,
     sourceName,
     ipCountry
@@ -118,15 +147,18 @@ export function toNodeSummary(
   ipCountry: IpCountryLookup = lookupIpCountry
 ): NodeSummary {
   const key = nodeRenameKey(node);
+  // 改名表的键：普通节点等于指纹，监控信息节点是「原名 + 指纹」，逐台独立命名
+  const renameKey = nodeOrderEntry(node);
   const originName = nodeOriginName(node);
   const hit = (resolved ?? resolveNodeNames([node], renames, template, sourceName, ipCountry)).get(
-    key
+    renameKey
   );
   const name = hit?.name ?? originName;
   const server = nodeServer(node);
   const country = server ? ipCountry(server) : "";
   return {
     key,
+    renameKey,
     name,
     originName,
     type: nodeType(node),
@@ -174,7 +206,7 @@ export function sanitizeNodeRenames(input: unknown): NodeRenames | undefined {
   for (const [rawKey, rawName] of Object.entries(input as Record<string, unknown>)) {
     if (count >= MAX_NODE_RENAMES) break;
     const key = rawKey.trim();
-    if (!isRenameKey(key)) continue;
+    if (!isNodeOrderEntry(key)) continue;
     if (typeof rawName !== "string") continue;
     const name = rawName.trim();
     if (!name || name.length > MAX_NODE_NAME_LENGTH) continue;
@@ -206,6 +238,8 @@ export function toCanvasNodeSummary(
 
   return {
     key,
+    // 画布卡片也带改名键：与源管理里的节点列表保持同一口径
+    renameKey: nodeOrderEntry(node),
     name,
     originName,
     type: nodeType(node),

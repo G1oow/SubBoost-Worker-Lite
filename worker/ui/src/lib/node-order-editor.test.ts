@@ -165,6 +165,15 @@ describe("rebuildCanvasOrder", () => {
     ];
     expect(rebuildCanvasOrder([], monitor, ["us", "sg", B])).toEqual(["us", "sg", B, "hk"]);
   });
+
+  it("旧格式「名称 + NUL + 指纹」条目按指纹整组落位", () => {
+    const monitor = [
+      { id: "sg", key: A },
+      { id: "hk", key: A },
+      { id: B, key: B },
+    ];
+    expect(rebuildCanvasOrder([], monitor, [`旧名字\u0000${A}`])).toEqual(["sg", "hk", B]);
+  });
 });
 
 describe("canvasNodeId", () => {
@@ -173,6 +182,16 @@ describe("canvasNodeId", () => {
     expect(canvasNodeId({ name: "🇸🇬 SG 三网优化 ｜ 69.9G/250G", key: A })).toBe(
       `🇸🇬 SG 三网优化 ｜ 69.9G/250G\u0000${A}`
     );
+  });
+
+  it("用源里的原名而不是显示名：改名不改变卡片身份", () => {
+    expect(
+      canvasNodeId({
+        name: "🇸🇬 新加坡 01 ｜ 69.9G/250G",
+        originName: "🇸🇬 SG 三网优化 ｜ 69.9G/250G",
+        key: A,
+      })
+    ).toBe(`🇸🇬 SG 三网优化 ｜ 69.9G/250G\u0000${A}`);
   });
 });
 

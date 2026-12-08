@@ -135,6 +135,11 @@ export type SourceInput = {
 /** 解析出的节点摘要（名称 + 协议 + 身份字段） */
 export type NodeSummary = {
   key: string;
+  /**
+   * 改名表的键：普通节点等于 `key`，监控信息节点是「原名 + 指纹」。
+   * 信息节点指纹相同，用 `key` 改名会一次改掉整源所有服务器；编辑器必须用这个字段。
+   */
+  renameKey?: string;
   name: string;
   originName: string;
   type: string;
@@ -181,7 +186,11 @@ export type MonitorServersResponse = {
  * 空数组表示「全部监控节点」。
  */
 export type SubscriptionMonitorNodesResponse = {
-  nodes: Array<{ sourceId: string; sourceName: string; name: string }>;
+  /**
+   * 一条服务器一个节点。`serverId` 是上游稳定 id：勾选与保存优先用它，
+   * 展示名会随流量数字与改名变化，只能作为旧数据的回退。
+   */
+  nodes: Array<{ sourceId: string; sourceName: string; name: string; serverId?: string }>;
   selected: string[];
 };
 export type SourceNodesResponse = {

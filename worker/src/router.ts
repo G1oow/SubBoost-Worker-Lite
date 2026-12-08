@@ -42,7 +42,8 @@ import {
 } from "./pipeline";
 import { buildDashboardStats } from "./dashboard";
 import { collectNodeSummaries, countRenamedNodes, resolveNodeNames, sanitizeNodeRenames } from "./node-renames";
-import { nodeRenameKey } from "@subboost/core/node-rename-key";
+import { monitorServerIdOf, nodeOrderEntry } from "@subboost/core/subscription/node-order";
+import { monitorNameCore } from "@subboost/core/subscription/info-node-name";
 import { validateNodeNameTemplate } from "@subboost/core/node-name-template";
 import {
   computeTrafficUsageBytes,
@@ -695,7 +696,12 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
     const monitorSources = targetMonitorSources(stored, sources);
     const snapshots = await store.getSnapshots(monitorSources.map((source) => source.id));
 
-    const nodes: Array<{ sourceId: string; sourceName: string; name: string }> = [];
+    const nodes: Array<{ sourceId: string; sourceName: string; name: string; serverId?: string }> = [];
+    const storedSelected = stored.monitorNodeIds ?? [];
+    // 旧白名单按完整展示名存储，流量刷新或改名后会失配：回显时归一化为服务器 id，
+    // 用户在弹窗里保存一次就完成迁移。
+    const selectedCores = new Set(storedSelected.map(monitorNameCore));
+    const normalizedSelected: string[] = [];
     const seen = new Set<string>();
     for (let index = 0; index < monitorSources.length; index += 1) {
       const source = monitorSources[index];
@@ -708,14 +714,28 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
         source.name
       );
       for (const node of snapshot.nodes) {
-        const name = resolved.get(nodeRenameKey(node))?.name ?? node.name;
+        const name = resolved.get(nodeOrderEntry(node))?.name ?? node.name;
         if (typeof name !== "string" || !name || seen.has(name)) continue;
         seen.add(name);
-        nodes.push({ sourceId: source.id, sourceName: source.name, name });
+        // 服务器 id 跟着返回：订阅勾选存它，改名或流量刷新都不会失配
+        const serverId = monitorServerIdOf(node);
+        const value = serverId || name;
+        const selected =
+          storedSelected.length > 0 &&
+          (storedSelected.includes(name) ||
+            (serverId !== "" && storedSelected.includes(serverId)) ||
+            selectedCores.has(monitorNameCore(name)));
+        if (selected && !normalizedSelected.includes(value)) normalizedSelected.push(value);
+        nodes.push({
+          sourceId: source.id,
+          sourceName: source.name,
+          name,
+          ...(serverId ? { serverId } : {}),
+        });
       }
     }
 
-    return json({ nodes, selected: stored.monitorNodeIds ?? [] });
+    return json({ nodes, selected: storedSelected.length === 0 ? [] : normalizedSelected });
   }
 
   const sourceNodesMatch = /^\/api\/sources\/([^/]+)\/nodes$/.exec(path);
