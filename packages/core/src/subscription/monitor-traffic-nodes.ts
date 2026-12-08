@@ -222,7 +222,7 @@ function clampName(name: string): string {
   return name.slice(0, MAX_MONITOR_NODE_NAME_LENGTH);
 }
 
-/** 一条监控节点的流量展示值：全是字符串，命名模板直接拿去拼名字 */
+/** 一条监控节点的流量展示值：字符串项给命名模板拼名字，字节数项给计算与比较用 */
 export type MonitorTrafficBreakdown = {
   /** 已用字节 */
   usedBytes: number;

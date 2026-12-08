@@ -29,6 +29,7 @@ import { nodeRenameKey } from "@subboost/core/node-rename-key";
 import {
   NODE_ORDER_ENTRY_SEPARATOR,
   isNodeOrderEntry,
+  monitorServerIdOf,
   nodeOrderEntry,
 } from "@subboost/core/subscription/node-order";
 
@@ -210,6 +211,7 @@ export function toNodeSummary(
   const server = nodeServer(node);
   const country = server ? ipCountry(server) : "";
   const monitor = monitorSummaryOf(node);
+  const monitorServerId = monitorServerIdOf(node);
   return {
     key,
     renameKey,
@@ -219,6 +221,7 @@ export function toNodeSummary(
     ...(server ? { server } : {}),
     ...(nodePort(node) !== undefined ? { port: nodePort(node) } : {}),
     ...(country ? { country } : {}),
+    ...(monitorServerId ? { monitorServerId } : {}),
     ...(monitor ? { monitor } : {}),
     renamed: Boolean(hit && name !== originName),
     ...(hit && name !== originName ? { renameSource: hit.source } : {}),

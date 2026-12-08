@@ -18,6 +18,7 @@ import {
 import {
   MONITOR_LEFT_KEY,
   MONITOR_PERCENT_KEY,
+  MONITOR_SERVER_ID_KEY,
   MONITOR_SERVER_NAME_KEY,
   MONITOR_TOTAL_KEY,
   MONITOR_TRAFFIC_TAIL_KEY,
@@ -72,6 +73,9 @@ export type NodeNameTemplateEditorProps = {
  * 预览必须与生成链路算得一样，所以不另写一套：这里只是把 `originName` 摆回 `name`
  * （生成时快照里存的就是上游原名，逐节点改名表在这一步之后才套用），
  * 再把摘要里的流量明细还原成节点上的 `_monitor*` 内部键。
+ *
+ * 服务器 id 也要还原：升级前的快照没有 `_monitor*` 明细，`isMonitorNode` 只能靠 id 认出
+ * 「这是监控节点」，否则预览会把它当普通节点，名字里的流量尾巴就不保了。
  */
 function toPreviewNode(node: NodeSummary) {
   return {
@@ -79,6 +83,7 @@ function toPreviewNode(node: NodeSummary) {
     type: node.type,
     server: node.server,
     port: node.port,
+    ...(node.monitorServerId ? { [MONITOR_SERVER_ID_KEY]: node.monitorServerId } : {}),
     ...(node.monitor
       ? {
           [MONITOR_SERVER_NAME_KEY]: node.monitor.name,
@@ -276,7 +281,7 @@ export function NodeNameTemplateEditor({
                   <p className="break-all">
                     <span className="text-fg-45">{hit.before || "（空）"}</span>
                     <span className="text-fg-35"> → </span>
-                    <span className={hit.applied ? "text-fg-80" : "text-fg-45"}>
+                    <span className={cn(hit.applied ? "text-fg-80" : "text-fg-45")}>
                       {hit.after || "（空）"}
                     </span>
                     {hit.missing.length > 0 ? (

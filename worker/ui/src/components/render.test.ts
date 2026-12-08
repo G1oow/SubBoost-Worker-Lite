@@ -20,7 +20,7 @@ import { TokenGate } from "./token-gate";
 import type { AppState, DashboardStats, SourceNodesResponse } from "../lib/types";
 
 const STATE: AppState = {
-  app: { name: "SubBoost Lite", version: "1.14.1" },
+  app: { name: "SubBoost Lite", version: "1.13.0" },
   sources: [
     {
       id: "s1",
@@ -93,7 +93,7 @@ describe("admin UI rendering", () => {
       )
     );
     expect(html).toContain("SubBoost Lite");
-    expect(html).toContain("v1.14.1");
+    expect(html).toContain("v1.13.0");
     expect(html).toContain("content");
   });
 
@@ -854,6 +854,29 @@ describe("dashboard and node rename rendering", () => {
     );
     // 模板没写尾巴，预览把它补回去，和保存后生成的名字一致
     expect(html).toContain("SG01 新加坡 01 182G ｜ 67.7G/250G");
+  });
+
+  it("keeps the traffic tail for a monitor node whose snapshot has no traffic detail yet", () => {
+    // 升级前的快照没有 `_monitor*` 明细，只剩服务器 id：预览也必须认出它是监控节点，
+    // 否则会按普通节点改名、丢掉名字里的流量尾巴，与保存后生成的结果对不上。
+    const html = renderToStaticMarkup(
+      React.createElement(NodeNameTemplateEditor, {
+        template: "{regionCode} 改名",
+        onChange: () => {},
+        monitorVariables: true,
+        nodes: [
+          {
+            key: "0123456789abcdef",
+            name: "🇸🇬 SG 新加坡 01 ｜ 67.7G/250G",
+            originName: "🇸🇬 SG 新加坡 01 ｜ 67.7G/250G",
+            type: "direct",
+            renamed: false,
+            monitorServerId: "srv-1",
+          },
+        ],
+      })
+    );
+    expect(html).toContain("SG 改名 ｜ 67.7G/250G");
   });
 
   it("renders an empty state when the template is blank", () => {

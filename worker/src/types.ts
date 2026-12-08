@@ -329,6 +329,11 @@ export type NodeSummary = {
    */
   renameSource?: "manual" | "template";
   /**
+   * 监控源节点的上游服务器 id（节点上的 `_monitorServerId`），改名与刷新都不影响它。
+   * 管理端预览靠它认出「这是监控节点」：快照里还没有 `_monitor*` 明细时也要保住流量尾巴。
+   */
+  monitorServerId?: string;
+  /**
    * 监控源的流量明细：命名模板的 `{monitorName}` / `{monitorUsed}` 等就取这几项。
    * 普通节点没有该字段；管理端预览把它还原成节点上的 `_monitor*` 内部键再求值。
    */

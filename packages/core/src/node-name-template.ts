@@ -162,8 +162,8 @@ export function regionCodeToFlag(code: string): string {
  * 顺序：名字里已有的国旗 emoji 优先；没有就找独立的两位地区码并换算成国旗。
  * 两者都没有则置空——`{flag}` 取不到值时不硬编造，界面上会提示该变量为空。
  *
- * 正常情况下 `{flag}` 先查 IP 归属地（见 `resolveNodeFlag`），只有 IP 查不到
- * （域名、IPv6、保留地址）才落到这里。
+ * 正常情况下 `{flag}` 先查 IP 归属地，只有 IP 查不到（域名、IPv6、保留地址）才落到这里；
+ * 取值入口见 `nodeNameTemplateValues`，与 `{region}` / `{regionCode}` 共用同一套判定。
  */
 export function extractNodeFlag(name: string): string {
   const value = name.trim();
@@ -527,14 +527,22 @@ export function applyNodeNameTemplate<T>(
       }
       let body = parts.body;
       let composed = joinMonitorName(body, parts.tail);
-      // 去重后缀要插在主体后面：拼到尾巴后面会让 `｜ 67.7G/250G (2)` 不再被识别
+      // 去重后缀要插在主体后面：拼到尾巴后面会让 `｜ 67.7G/250G (2)` 不再被识别。
+      // 主体长到 `joinMonitorName` 必须截断时，` (n)` 会被一起截掉、`composed` 不再变化，
+      // 再试下去就是空转：放弃改名保留原名，名字不理想也胜过把生成链路挂死。
       for (
         let suffix = 2;
         composed && (usedNames.has(body) || usedNames.has(composed));
         suffix += 1
       ) {
-        body = `${parts.body} (${suffix})`;
-        composed = joinMonitorName(body, parts.tail);
+        const nextBody = `${parts.body} (${suffix})`;
+        const nextComposed = joinMonitorName(nextBody, parts.tail);
+        if (!nextComposed || nextComposed === composed) {
+          composed = "";
+          break;
+        }
+        body = nextBody;
+        composed = nextComposed;
       }
       if (!composed) {
         next.push(node);

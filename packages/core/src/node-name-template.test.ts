@@ -585,6 +585,30 @@ describe("监控源专属变量", () => {
     expect(result.nodes.every((item) => isSubscriptionInfoNodeName(item.name))).toBe(true);
   });
 
+  it("stops instead of spinning when the body is too long to hold a suffix", () => {
+    // 主体超过长度上限时 ` (2)` 会被一起截掉：`composed` 不再变化，去重循环会空转。
+    // 两个节点的尾巴相同、主体又被截到同一段前缀，才踩得到这个分支。
+    const longBody = "X".repeat(110);
+    const first = monitorNode({
+      name: "srv-1 ｜ 5G/10G",
+      _monitorServerId: "srv-1",
+      _monitorTrafficTail: "5G/10G",
+    });
+    const second = monitorNode({
+      name: "srv-2 ｜ 5G/10G",
+      _monitorServerId: "srv-2",
+      _monitorTrafficTail: "5G/10G",
+    });
+
+    const result = applyNodeNameTemplate([first, second], longBody, keyOfName);
+
+    // 第二个节点补不出唯一名字就保留原名：既不挂死，也不产出重名或非信息节点
+    expect(result.nodes).toHaveLength(2);
+    expect(result.nodes[1].name).toBe("srv-2 ｜ 5G/10G");
+    expect(new Set(result.nodes.map((item) => item.name)).size).toBe(2);
+    expect(result.nodes.every((item) => isSubscriptionInfoNodeName(item.name))).toBe(true);
+  });
+
   it("keeps the node unchanged when no traffic tail is available", () => {
     // 没有尾巴数据就补不出「｜ 已用/总量」，改名会把它变成可连接代理，宁可不动
     const bare = {
