@@ -264,21 +264,27 @@ export function NodeNameTemplateEditor({
             ) : null}
           </div>
           {hitList.length > 0 ? (
-            <ul className="space-y-1">
+            <ul className="space-y-1.5">
               {hitList.slice(0, PREVIEW_LIMIT).map((hit, index) => (
-                <li key={index} className="flex flex-wrap items-baseline gap-x-2 text-2xs">
-                  <span className="min-w-0 truncate text-fg-45">{hit.before || "（空）"}</span>
-                  <span className="text-fg-35">→</span>
-                  <span
-                    className={cn("min-w-0 truncate", hit.applied ? "text-fg-80" : "text-fg-45")}
-                  >
-                    {hit.after || "（空）"}
-                  </span>
-                  {hit.missing.length > 0 ? (
-                    <span className="shrink-0 text-warning-note-fg">
-                      {hit.missing.map((name) => `{${name}}`).join(" ")} 为空
+                /*
+                 * 不能用 truncate + flex：`white-space: nowrap` 让每个名字按内容
+                 * 宽度（长名字可到 600px+）参与布局，会把弹窗的网格轨道撑宽，
+                 * 整块右侧被裁掉。块级 + break-all 才能在弹窗宽度内折行，
+                 * 长名字也能看全。
+                 */
+                <li key={index} className="text-2xs leading-relaxed">
+                  <p className="break-all">
+                    <span className="text-fg-45">{hit.before || "（空）"}</span>
+                    <span className="text-fg-35"> → </span>
+                    <span className={hit.applied ? "text-fg-80" : "text-fg-45"}>
+                      {hit.after || "（空）"}
                     </span>
-                  ) : null}
+                    {hit.missing.length > 0 ? (
+                      <span className="text-warning-note-fg">
+                        （{hit.missing.map((name) => `{${name}}`).join(" ")} 为空）
+                      </span>
+                    ) : null}
+                  </p>
                 </li>
               ))}
             </ul>

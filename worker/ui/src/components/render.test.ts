@@ -20,7 +20,7 @@ import { TokenGate } from "./token-gate";
 import type { AppState, DashboardStats, SourceNodesResponse } from "../lib/types";
 
 const STATE: AppState = {
-  app: { name: "SubBoost Lite", version: "1.14.0" },
+  app: { name: "SubBoost Lite", version: "1.14.1" },
   sources: [
     {
       id: "s1",
@@ -93,7 +93,7 @@ describe("admin UI rendering", () => {
       )
     );
     expect(html).toContain("SubBoost Lite");
-    expect(html).toContain("v1.14.0");
+    expect(html).toContain("v1.14.1");
     expect(html).toContain("content");
   });
 
@@ -787,6 +787,24 @@ describe("dashboard and node rename rendering", () => {
     );
     expect(html).toContain("HK01 HK 香港 01");
     expect(html).toContain("JP02 JP 东京 02");
+  });
+
+  it("wraps an over-long preview name instead of widening the dialog", () => {
+    // 预览行曾用 truncate（white-space: nowrap）：长名字按内容宽度参与布局，
+    // 把弹窗的 grid 轨道撑宽，右侧整块被裁掉。这里守住「可折行」这条机制。
+    const longName = `node-${"x".repeat(90)}`;
+    const html = renderToStaticMarkup(
+      React.createElement(NodeNameTemplateEditor, {
+        template: "{name}-tail",
+        onChange: () => {},
+        nodes: [
+          { key: "0123456789abcdef", name: longName, originName: longName, type: "ss", renamed: false },
+        ],
+      })
+    );
+    expect(html).not.toContain("truncate");
+    expect(html).toContain("break-all");
+    expect(html).toContain(`${longName}-tail`);
   });
 
   it("only shows the monitor variables for monitor sources", () => {

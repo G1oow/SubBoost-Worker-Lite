@@ -144,6 +144,10 @@ export function NodeRenameEditor({
             // 服务端的 renamed 也包含规则改名：规则命中的节点同样要显示「原名」，
             // 否则用户在列表里只看到一个空输入框，不知道当前生效的是什么名字。
             const showsOrigin = node.renamed || renamed;
+            // 原名 + 服务器合成一行：窄屏省略显示，悬停 title 给出完整内容
+            const originLabel = `${showsOrigin ? "原名 " : ""}${node.originName || "—"}${
+              node.server ? ` · ${node.server}${node.port ? `:${node.port}` : ""}` : ""
+            }`;
             return (
               <MotionItem
                 key={renameKey}
@@ -158,9 +162,9 @@ export function NodeRenameEditor({
                 <div className="min-w-0 flex-1">
                   {/* 原名（含服务器）在上作为说明，输入框（节点名）在下作为主体 */}
                   <div className="mb-1 flex items-baseline gap-1.5">
-                    <p className="min-w-0 truncate text-2xs text-fg-45">
-                      {showsOrigin ? `原名 ${node.originName || "—"}` : node.originName || "—"}
-                      {node.server ? ` · ${node.server}${node.port ? `:${node.port}` : ""}` : ""}
+                    {/* 这一行刻意单行省略；长原名靠 title 看全 */}
+                    <p className="min-w-0 truncate text-2xs text-fg-45" title={originLabel}>
+                      {originLabel}
                     </p>
                     {node.renameSource === "template" ? (
                       <Badge variant="outline" className="shrink-0">
