@@ -240,11 +240,17 @@ function mergeSnapshotNodes(
     id: string;
     /** 源名称，供模板的 `{sourceName}` 使用 */
     name?: string;
+    /** 源类型：只有 `monitor` 源的节点受订阅级监控白名单约束 */
+    kind?: string;
     nodeRenames?: NodeRenames;
     nodeNameTemplate?: string;
   }>,
-  snapshots: ReadonlyArray<SnapshotRecord | null>
+  snapshots: ReadonlyArray<SnapshotRecord | null>,
+  options: { monitorNodeIds?: readonly string[] } = {}
 ): ParsedNode[] {
+  const monitorWanted = new Set(
+    (options.monitorNodeIds ?? []).filter((id): id is string => typeof id === "string" && id.length > 0)
+  );
   const seen = new Map<string, ParsedNode>();
   const nodes: ParsedNode[] = [];
   for (let index = 0; index < snapshots.length; index += 1) {
@@ -256,6 +262,7 @@ function mergeSnapshotNodes(
     const template = targets[index]?.nodeNameTemplate;
     // 源名按源传入：`{sourceName}` 取的是这条源的名字，而不是节点自己的名字
     const resolved = resolveNodeNames(snapshot.nodes, renames, template, targets[index]?.name);
+    const isMonitor = targets[index]?.kind === "monitor";
     for (const node of snapshot.nodes) {
       const key = mergeNodeDedupeKey(node);
       const existing = seen.get(key);
@@ -273,7 +280,16 @@ function mergeSnapshotNodes(
       const merged = display
         ? ({ ...(withSource as unknown as Record<string, unknown>), name: display.name } as unknown as ParsedNode)
         : withSource;
+      /*
+       * 订阅级监控白名单按「展示名」匹配：用户在订阅里勾选看到的就是这个名字。
+       * 放在合并之后过滤，`seen` 仍按全量登记——否则先被过滤掉的节点会让后续源
+       * 里同名的节点插进来，白名单就形同虚设。
+       */
       seen.set(key, merged);
+      if (isMonitor && monitorWanted.size > 0) {
+        const displayName = typeof merged.name === "string" ? merged.name : "";
+        if (!monitorWanted.has(displayName)) continue;
+      }
       nodes.push(merged);
     }
   }
@@ -402,7 +418,10 @@ export async function generateSubscription(
     }
   );
 
-  const mergedNodes = orderNodes(config, mergeSnapshotNodes(targets, snapshots));
+  const mergedNodes = orderNodes(
+    config,
+    mergeSnapshotNodes(targets, snapshots, { monitorNodeIds: sub.monitorNodeIds ?? [] })
+  );
   // 绑定的源被删光时输出占位节点：链接仍然可用，客户端节点列表里直接看到原因，
   // 而不是 503 让客户端抱着旧配置不动，也不是放宽成「全部启用源」。
   const nodes =
@@ -462,7 +481,7 @@ export async function loadSubscriptionNodes(
   const snapshots = await store.getSnapshots(targets.map((source) => source.id));
 
   // order=source：画布要「重置为源顺序」时用，跳过自定义顺序，等价于清空 nodeOrder 之后的输出
-  const merged = mergeSnapshotNodes(targets, snapshots);
+  const merged = mergeSnapshotNodes(targets, snapshots, { monitorNodeIds: sub.monitorNodeIds ?? [] });
   const ordered = options.order === "source" ? merged : orderNodes(config, merged);
   // 画布与真实输出同口径：删光绑定源的订阅在画布上也是那一个占位节点
   const canvasNodes =

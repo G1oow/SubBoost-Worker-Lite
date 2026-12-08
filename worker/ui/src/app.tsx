@@ -32,6 +32,7 @@ import type {
   SourceInput,
   SourceNodesResponse,
   SubscriptionNodesResponse,
+  SubscriptionMonitorNodesResponse,
   StatusRecord,
   SubscriptionSourceMode,
 } from "./lib/types";
@@ -414,6 +415,15 @@ export function App() {
       client.send<MonitorServersResponse>("POST", "/api/monitor/servers", input),
     [client]
   );
+
+  /** 某条订阅可勾选的监控节点（读快照，不打上游） */
+  const handleLoadSubscriptionMonitorNodes = React.useCallback(
+    async (subscriptionId: string) =>
+      client.get<SubscriptionMonitorNodesResponse>(
+        `/api/subscriptions/${encodeURIComponent(subscriptionId)}/monitor-nodes`
+      ),
+    [client]
+  );
   const handleLoadNodes = React.useCallback(
     async (sourceId: string) =>
       client.get<SourceNodesResponse>(`/api/sources/${encodeURIComponent(sourceId)}/nodes`),
@@ -645,6 +655,7 @@ export function App() {
                 onRevokeShortLink={handleRevokeShortLink}
                 onRotateShortLink={handleRotateShortLink}
                 onDelete={handleDeleteSubscription}
+                onLoadMonitorNodes={handleLoadSubscriptionMonitorNodes}
               />
             ) : null}
             {page === "status" ? (

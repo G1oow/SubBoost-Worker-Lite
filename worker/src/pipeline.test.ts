@@ -1383,6 +1383,81 @@ describe("监控源（kind: monitor）", () => {
     expect(result.info).toBeNull();
   });
 
+  it("订阅勾选监控节点后只输出被勾中的那几台", async () => {
+    h.deps.fetchText = monitorFetch([
+      { id: "a", name: "香港 01", traffic_limit: "1000", net_rx_monthly: 100 * 1024 ** 3 },
+      { id: "b", name: "日本 01", traffic_limit: "500", net_rx_monthly: 50 * 1024 ** 3 },
+      { id: "c", name: "新加坡 01", traffic_limit: "250", net_rx_monthly: 25 * 1024 ** 3 },
+    ]);
+    const [source] = await h.store.saveSources([
+      {
+        name: "监控",
+        kind: "monitor",
+        monitorConfig: { baseUrl: "https://monitor.example.com" },
+      },
+    ]);
+    const { token } = await h.store.createSubscription({
+      name: "s",
+      sourceIds: [source.id],
+      monitorNodeIds: ["日本 01 ｜ 50G/500G"],
+    });
+    const result = await getOrGenerateSubscription(h.deps, token);
+    expect(result.kind).toBe("ok");
+    if (result.kind !== "ok") return;
+
+    expect(proxiesFrom(result.cache.yaml).map((node) => node.name)).toEqual([
+      "日本 01 ｜ 50G/500G",
+    ]);
+  });
+
+  it("监控节点白名单为空时输出该源全部监控节点", async () => {
+    h.deps.fetchText = monitorFetch([
+      { id: "a", name: "香港 01", traffic_limit: "1000", net_rx_monthly: 100 * 1024 ** 3 },
+      { id: "b", name: "日本 01", traffic_limit: "500", net_rx_monthly: 50 * 1024 ** 3 },
+    ]);
+    const [source] = await h.store.saveSources([
+      {
+        name: "监控",
+        kind: "monitor",
+        monitorConfig: { baseUrl: "https://monitor.example.com" },
+      },
+    ]);
+    const { token } = await h.store.createSubscription({ name: "s", sourceIds: [source.id] });
+    const result = await getOrGenerateSubscription(h.deps, token);
+    expect(result.kind).toBe("ok");
+    if (result.kind !== "ok") return;
+
+    expect(proxiesFrom(result.cache.yaml).map((node) => node.name)).toEqual([
+      "香港 01 ｜ 100G/1T",
+      "日本 01 ｜ 50G/500G",
+    ]);
+  });
+
+  it("白名单只作用于监控源，普通源的节点不受影响", async () => {
+    h.deps.fetchText = monitorFetch([
+      { id: "a", name: "香港 01", traffic_limit: "1000", net_rx_monthly: 100 * 1024 ** 3 },
+    ]);
+    const sources = await h.store.saveSources([
+      {
+        name: "监控",
+        kind: "monitor",
+        monitorConfig: { baseUrl: "https://monitor.example.com" },
+      },
+      { name: "手动", kind: "manual", manualText: ssNode("真实节点", 8388) },
+    ]);
+    const { token } = await h.store.createSubscription({
+      name: "s",
+      sourceIds: sources.map((source) => source.id),
+      // 只勾了一个不存在的监控名：监控源被清空，手动源必须照旧输出
+      monitorNodeIds: ["不存在的服务器 ｜ 1G/1T"],
+    });
+    const result = await getOrGenerateSubscription(h.deps, token);
+    expect(result.kind).toBe("ok");
+    if (result.kind !== "ok") return;
+
+    expect(proxiesFrom(result.cache.yaml).map((node) => node.name)).toEqual(["真实节点"]);
+  });
+
   it("信息节点只进「节点选择」，不进测速组与业务组", async () => {
     h.deps.fetchText = monitorFetch([
       { id: "a", name: "香港 01", traffic_limit: "1000", net_rx_monthly: 100 * 1024 ** 3 },

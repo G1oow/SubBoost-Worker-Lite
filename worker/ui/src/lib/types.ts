@@ -48,6 +48,8 @@ export type SubscriptionDto = {
   sourceMode: SubscriptionSourceMode;
   /** 勾选的链：链在这条订阅里充当「一个源」 */
   chainIds: string[];
+  /** 订阅级监控节点白名单（节点名）；空 = 该源全部监控节点 */
+  monitorNodeIds: string[];
   link: string;
   /** 已生成短链时才有值：`${origin}/s/${shortCode}`，与 link 输出同一份配置 */
   shortLink?: string;
@@ -170,6 +172,17 @@ export type MonitorServerPreview = {
 
 export type MonitorServersResponse = {
   servers: MonitorServerPreview[];
+};
+
+/**
+ * `GET /api/subscriptions/:id/monitor-nodes` 的响应：这条订阅可勾选的监控节点。
+ *
+ * 数据来自源最近一次刷新（不重新抓上游），`selected` 是订阅当前的勾选，
+ * 空数组表示「全部监控节点」。
+ */
+export type SubscriptionMonitorNodesResponse = {
+  nodes: Array<{ sourceId: string; sourceName: string; name: string }>;
+  selected: string[];
 };
 export type SourceNodesResponse = {
   source: {

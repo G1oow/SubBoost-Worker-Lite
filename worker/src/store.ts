@@ -339,6 +339,7 @@ export function createStore(env: Env) {
       sourceIds: stored.sourceIds,
       sourceMode: resolveSourceMode(stored),
       chainIds: stored.chainIds ?? [],
+      monitorNodeIds: stored.monitorNodeIds ?? [],
       link: `${origin}/sub/${token}`,
       // 创建订阅时 origin 为空，此时不产出半截短链
       ...(stored.shortCode && origin ? { shortLink: `${origin}/s/${stored.shortCode}` } : {}),
@@ -370,6 +371,7 @@ export function createStore(env: Env) {
     sourceIds: string[];
     sourceMode?: SubscriptionSourceMode;
     chainIds?: string[];
+    monitorNodeIds?: string[];
   }): Promise<{ dto: SubscriptionDto; token: string }> {
     const keys = requireEncryptionKeys(env);
     const subs = await listStoredSubscriptions();
@@ -384,6 +386,7 @@ export function createStore(env: Env) {
       sourceIds: resolveSourceMode(input) === "all" ? [] : input.sourceIds,
       sourceMode: resolveSourceMode(input),
       chainIds: input.chainIds ?? [],
+      monitorNodeIds: input.monitorNodeIds ?? [],
       createdAt: now,
       updatedAt: now,
     };
@@ -447,6 +450,7 @@ export function createStore(env: Env) {
       sourceIds?: string[];
       sourceMode?: SubscriptionSourceMode;
       chainIds?: string[];
+      monitorNodeIds?: string[];
     },
     origin: string
   ): Promise<SubscriptionDto | null> {
@@ -465,6 +469,7 @@ export function createStore(env: Env) {
       sourceIds: sourceMode === "all" ? [] : patch.sourceIds ?? previous.sourceIds,
       ...(patch.name !== undefined ? { name: patch.name } : {}),
       ...(patch.chainIds !== undefined ? { chainIds: patch.chainIds } : {}),
+      ...(patch.monitorNodeIds !== undefined ? { monitorNodeIds: patch.monitorNodeIds } : {}),
       updatedAt: new Date().toISOString(),
     };
     subs[index] = updated;

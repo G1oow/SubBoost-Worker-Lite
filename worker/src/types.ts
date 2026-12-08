@@ -45,6 +45,8 @@ export const MAX_PREVIEW_NODES = 500;
  * 真正的强度要求由监控实例自己决定。
  */
 export const MAX_MONITOR_SERVER_IDS = 100;
+/** 单条订阅最多勾选多少个监控信息节点：与单源节点上限对齐 */
+export const MAX_MONITOR_NODE_IDS = 100;
 export const MAX_MONITOR_APP_PASSWORD_LENGTH = 64;
 /**
  * 「节点排序」画布一次加载的节点上限。
@@ -174,7 +176,6 @@ export function resolveSourceMode(
 ): SubscriptionSourceMode {
   return subscription.sourceMode ?? (subscription.sourceIds.length === 0 ? "all" : "explicit");
 }
-
 export type StoredSubscription = {
   id: string;
   name: string;
@@ -185,11 +186,20 @@ export type StoredSubscription = {
   sourceMode?: SubscriptionSourceMode;
   /** 勾选的链（链在这条订阅里充当「一个源」）：只有点名的链才会生成 */
   chainIds: string[];
+  /**
+   * 勾选的监控信息节点（节点名），只在 `monitor` 源上生效。
+   *
+   * 监控源里一台服务器就是一个节点，用户常常只想把其中几台放进某条订阅。
+   * 空数组 = 该源的全部监控节点。它与 `monitorConfig.serverIds` 是两层白名单：
+   * 前者决定「这个源拉哪些服务器」，这里决定「这条订阅用哪些节点」，取交集。
+   */
+  monitorNodeIds?: string[];
   createdAt: string;
   updatedAt: string;
   // 已生成的短链码（不加密：随机生成的公开定位符，不是秘密材料）
   shortCode?: string;
 };
+
 
 export type SubscriptionDto = {
   id: string;
@@ -198,6 +208,8 @@ export type SubscriptionDto = {
   sourceMode: SubscriptionSourceMode;
   chainIds: string[];
   link: string;
+  /** 订阅级监控节点白名单；空 = 该源全部监控节点 */
+  monitorNodeIds: string[];
   // 已生成短链时才有值：`${origin}/s/${shortCode}`
   shortLink?: string;
   createdAt: string;

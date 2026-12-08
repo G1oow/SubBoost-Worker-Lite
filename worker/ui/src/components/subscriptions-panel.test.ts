@@ -35,6 +35,7 @@ const STATE: AppState = {
       sourceIds: ["s1", DANGLING_SOURCE_ID],
       sourceMode: "explicit",
       chainIds: [],
+      monitorNodeIds: [],
       link: "https://worker.example.com/sub/tokenvalue",
       createdAt: "2026-10-01T00:00:00.000Z",
       updatedAt: "2026-10-01T00:00:00.000Z",
@@ -93,6 +94,7 @@ describe("SubscriptionsPanel 修改订阅的绑定源", () => {
       sourceIds: ["s1"],
       sourceMode: "explicit",
       chainIds: [],
+    monitorNodeIds: [],
     });
   });
 
@@ -163,6 +165,7 @@ describe("SubscriptionsPanel 没有可用绑定源", () => {
       sourceIds: [],
       sourceMode: "explicit",
       chainIds: [],
+    monitorNodeIds: [],
     });
   });
 });
