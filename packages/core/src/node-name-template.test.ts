@@ -12,6 +12,7 @@ import {
   resolveNodeRegion,
   validateNodeNameTemplate,
 } from "./node-name-template";
+import { isSubscriptionInfoNodeName } from "./subscription/info-node-name";
 
 type Node = {
   name: string;
@@ -65,6 +66,11 @@ describe("nodeNameTemplateValues", () => {
       flag: "",
       region: "",
       regionCode: "",
+      monitorName: "",
+      monitorUsed: "",
+      monitorTotal: "",
+      monitorLeft: "",
+      monitorPercent: "",
       index: "",
     });
   });
@@ -509,5 +515,100 @@ describe("{index} 源内序号", () => {
     expect(validateNodeNameTemplate("{index:7}").ok).toBe(false);
     expect(validateNodeNameTemplate("{index:}").ok).toBe(false);
     expect(validateNodeNameTemplate("{name:2}").ok).toBe(false);
+  });
+});
+
+describe("监控源专属变量", () => {
+  const monitorNode = (overrides: Record<string, unknown> = {}) => ({
+    name: "🇸🇬 SG 新加坡 01 ｜ 67.7G/250G",
+    type: "direct",
+    _monitorServerId: "srv-1",
+    _monitorName: "新加坡 01",
+    _monitorUsed: "67.7G",
+    _monitorTotal: "250G",
+    _monitorLeft: "182.3G",
+    _monitorPercent: "27%",
+    _monitorTrafficTail: "67.7G/250G",
+    ...overrides,
+  });
+  const keyOfName = (value: { name: string }) => value.name;
+
+  it("exposes the probe values as variables", () => {
+    const values = nodeNameTemplateValues(monitorNode());
+    expect(values.monitorName).toBe("新加坡 01");
+    expect(values.monitorUsed).toBe("67.7G");
+    expect(values.monitorTotal).toBe("250G");
+    expect(values.monitorLeft).toBe("182.3G");
+    expect(values.monitorPercent).toBe("27%");
+  });
+
+  it("keeps {flag} / {regionCode} working off the original name", () => {
+    // 监控节点没有 server，地区只能从节点名里取；不能让新变量把旧变量挤掉
+    const result = renderNodeNameTemplate(monitorNode(), "{flag} {regionCode} {monitorName}");
+    expect(result.name).toBe("🇸🇬 SG 新加坡 01");
+  });
+
+  it("re-appends the traffic tail when the template drops it", () => {
+    const result = applyNodeNameTemplate(
+      [monitorNode()],
+      "{regionCode}{index:2} {monitorName}",
+      keyOfName
+    );
+    expect(result.nodes[0].name).toBe("SG01 新加坡 01 ｜ 67.7G/250G");
+    expect(result.hitCount).toBe(1);
+    // 尾巴还在，所以它仍然是「信息节点」，不会变成可连接代理
+    expect(isSubscriptionInfoNodeName(result.nodes[0].name)).toBe(true);
+  });
+
+  it("honours a tail the template wrote itself", () => {
+    const result = applyNodeNameTemplate(
+      [monitorNode()],
+      "{monitorName} ｜ {monitorUsed}",
+      keyOfName
+    );
+    expect(result.nodes[0].name).toBe("新加坡 01 ｜ 67.7G");
+    expect(isSubscriptionInfoNodeName(result.nodes[0].name)).toBe(true);
+  });
+
+  it("puts the duplicate suffix before the tail", () => {
+    const first = monitorNode();
+    const second = monitorNode({
+      name: "🇸🇬 SG 新加坡 01 ｜ 10G/250G",
+      _monitorServerId: "srv-2",
+      _monitorTrafficTail: "10G/250G",
+    });
+    const result = applyNodeNameTemplate([first, second], "{monitorName}", keyOfName);
+    expect(result.nodes.map((item) => item.name)).toEqual([
+      "新加坡 01 ｜ 67.7G/250G",
+      "新加坡 01 (2) ｜ 10G/250G",
+    ]);
+    expect(result.nodes.every((item) => isSubscriptionInfoNodeName(item.name))).toBe(true);
+  });
+
+  it("keeps the node unchanged when no traffic tail is available", () => {
+    // 没有尾巴数据就补不出「｜ 已用/总量」，改名会把它变成可连接代理，宁可不动
+    const bare = {
+      name: "🇸🇬 SG 新加坡 01",
+      type: "direct",
+      _monitorServerId: "srv-3",
+      _monitorName: "新加坡 01",
+    };
+    const result = applyNodeNameTemplate([bare], "{monitorName} 改名", keyOfName);
+    expect(result.nodes[0].name).toBe("🇸🇬 SG 新加坡 01");
+    expect(result.hitCount).toBe(0);
+  });
+});
+
+describe("升级前的监控快照", () => {
+  it("takes the tail from the original name when the internal keys are missing", () => {
+    // 旧快照没有 `_monitorTrafficTail`：尾巴从原名里拆出来，改完仍是信息节点
+    const legacy = {
+      name: "🇸🇬 SG 新加坡 01 ｜ 67.7G/250G",
+      type: "direct",
+      _monitorServerId: "srv-9",
+    };
+    const result = applyNodeNameTemplate([legacy], "{regionCode}01 改名", (value) => value.name);
+    expect(result.nodes[0].name).toBe("SG01 改名 ｜ 67.7G/250G");
+    expect(isSubscriptionInfoNodeName(result.nodes[0].name)).toBe(true);
   });
 });

@@ -1,6 +1,17 @@
 import { makeUniqueName } from "./subscription/node-source-state";
-import { isSubscriptionInfoNodeName } from "./subscription/info-node-name";
+import { isSubscriptionInfoNodeName, splitMonitorTrafficTail } from "./subscription/info-node-name";
 import { zhCountryName } from "./country-names-zh";
+// 监控节点靠 `_monitor*` 内部键识别：旧快照没有尾巴键时还能退回原名里的尾巴
+import {
+  MONITOR_LEFT_KEY,
+  MONITOR_PERCENT_KEY,
+  MONITOR_SERVER_ID_KEY,
+  MONITOR_SERVER_NAME_KEY,
+  MONITOR_TOTAL_KEY,
+  MONITOR_TRAFFIC_SEPARATOR,
+  MONITOR_TRAFFIC_TAIL_KEY,
+  MONITOR_USED_KEY,
+} from "./subscription/monitor-traffic-nodes";
 
 export const DEFAULT_NODE_NAME_TEMPLATE = "[{tag}]{name}";
 
@@ -43,6 +54,25 @@ export const NODE_NAME_TEMPLATE_VARIABLES = [
   "region",
   "regionCode",
   "index",
+  "monitorName",
+  "monitorUsed",
+  "monitorTotal",
+  "monitorLeft",
+  "monitorPercent",
+] as const;
+
+/**
+ * 只有「服务器监控源」的节点才有值的变量。
+ *
+ * 单独列出来是为了让管理端在普通源的编辑器里隐藏这些按钮：普通节点上它们恒为空，
+ * 摆在那里只会让人以为能用，保存后每个节点都报「变量取不到值」。
+ */
+export const NODE_NAME_TEMPLATE_MONITOR_VARIABLES = [
+  "monitorName",
+  "monitorUsed",
+  "monitorTotal",
+  "monitorLeft",
+  "monitorPercent",
 ] as const;
 
 /**
@@ -289,6 +319,11 @@ export function nodeNameTemplateValues(
     flag: regionCodeToFlag(regionCode),
     region: zhCountryName(regionCode),
     regionCode,
+    monitorName: readString(record, MONITOR_SERVER_NAME_KEY),
+    monitorUsed: readString(record, MONITOR_USED_KEY),
+    monitorTotal: readString(record, MONITOR_TOTAL_KEY),
+    monitorLeft: readString(record, MONITOR_LEFT_KEY),
+    monitorPercent: readString(record, MONITOR_PERCENT_KEY),
     index:
       typeof index === "number" && Number.isFinite(index) && index > 0
         ? String(Math.trunc(index))
@@ -378,6 +413,19 @@ export function validateNodeNameTemplate(value: unknown): NodeNameTemplateValida
   return { ok: true, template };
 }
 /**
+ * 在节点名长度上限内拼回「主体 ｜ 尾巴」。
+ *
+ * 尾巴比名字主体更重要（它决定这个节点还算不算信息节点），所以放不下时截主体而不是
+ * 截尾巴；连尾巴都放不进时返回空串，调用方会放弃改名、保留原名。
+ */
+function joinMonitorName(body: string, tail: string): string {
+  const suffix = `${MONITOR_TRAFFIC_SEPARATOR}${tail}`;
+  const room = NODE_NAME_TEMPLATE_MAX_NAME_LENGTH - suffix.length;
+  if (room <= 0 || !body) return "";
+  return `${body.slice(0, room).trimEnd()}${suffix}`;
+}
+
+/**
  * 对一个源的整批节点套用模板，并对**被模板改过名的节点**做源内去重。
  *
  * `reserved` 是已被占用的名字（典型是逐节点手动改名），模板产物不会顶掉它们；
@@ -388,9 +436,14 @@ export function validateNodeNameTemplate(value: unknown): NodeNameTemplateValida
  * 所以改一个名字不会让后面节点的编号整体前移。
  * 没被模板改动的节点保持原名，即使重名也不加后缀。
  *
- * **信息节点不参与模板求值**：`剩余流量：…` 这类节点的语义就写在前缀里，一旦被模板
- * 改成 `[HK]剩余流量：…`，`isSubscriptionInfoNodeName` 立刻不再命中，节点会从
+ * **机场自带的信息节点不参与模板求值**：`剩余流量：…` 这类节点的语义就写在前缀里，一旦被
+ * 模板改成 `[HK]剩余流量：…`，`isSubscriptionInfoNodeName` 立刻不再命中，节点会从
  * 「只留在节点选择」变成混进测速组与业务组的可用代理。它们原样输出，也不占 `usedNames`。
+ *
+ * **监控源的流量节点是例外**：它们的身份写在 `｜ 已用/总量` 尾巴上，允许套模板，但渲染
+ * 结果必须仍以合法的流量尾巴结尾——模板没写就补回节点上带的系统尾巴，源内去重的
+ * ` (2)` 后缀也只加在主体后面。补不出来（没有尾巴数据、长度放不下）时保留原名，
+ * 绝不产出「不再被识别为信息节点」的名字。
  */
 export function applyNodeNameTemplate<T>(
   nodes: readonly T[],
@@ -405,45 +458,108 @@ export function applyNodeNameTemplate<T>(
   const raw = typeof template === "string" ? template.trim() : "";
   if (!raw) return { nodes: [...nodes], hits, hitCount: 0 };
 
-  const isInfoNode = (node: T): boolean =>
-    isSubscriptionInfoNodeName(readString(node as Record<string, unknown>, "name"));
+  const recordOf = (node: T): Record<string, unknown> => (node ?? {}) as Record<string, unknown>;
+  const nameOf = (node: T): string => readString(recordOf(node), "name");
+  const isInfoNode = (node: T): boolean => isSubscriptionInfoNodeName(nameOf(node));
+  // 带系统尾巴键或服务器 id 的就是监控源产出的节点：旧快照没有尾巴键时也认
+  const isMonitorNode = (node: T): boolean =>
+    readString(recordOf(node), MONITOR_TRAFFIC_TAIL_KEY) !== "" ||
+    readString(recordOf(node), MONITOR_SERVER_ID_KEY) !== "";
+
+  const items = nodes.map((node, position) => {
+    const key = keyOf(node);
+    const render = renderNodeNameTemplate(
+      node,
+      raw,
+      sourceName,
+      lookupIpCountry,
+      indices?.get(key) ?? position + 1
+    );
+    const monitor = isMonitorNode(node);
+    // 监控节点的最终名字拆成「主体 + 尾巴」：尾巴优先取模板自己拼出来的，其次节点上的
+    // 系统值，最后退回原名里的尾巴（升级前的快照没有内部键）；都没有时放弃改名
+    let parts: { body: string; tail: string } | null = null;
+    if (monitor) {
+      const split = splitMonitorTrafficTail(render.name);
+      const tail =
+        split.tail ||
+        readString(recordOf(node), MONITOR_TRAFFIC_TAIL_KEY) ||
+        splitMonitorTrafficTail(nameOf(node)).tail;
+      parts = split.body && tail ? { body: split.body, tail } : null;
+    }
+    return { node, key, before: nameOf(node), infoNode: isInfoNode(node), monitor, render, parts };
+  });
 
   const usedNames = new Set<string>(reserved ?? []);
-  const renders = nodes.map((node, position) => {
-    const key = keyOf(node);
-    return {
-      node,
-      key,
-      infoNode: isInfoNode(node),
-      render: renderNodeNameTemplate(
-        node,
-        raw,
-        sourceName,
-        lookupIpCountry,
-        indices?.get(key) ?? position + 1
-      ),
-    };
-  });
   // 先占位「不会被模板改动的名字」，避免模板产物抢走别人的原名。
   // 信息节点占的是它自己的原名（它原样输出），不是模板给它算出来的名字——
   // 用 render.name 占位会让模板产物凭空跳到 (2)。
-  for (const { node, infoNode, render } of renders) {
-    if (infoNode) {
-      usedNames.add(readString(node as Record<string, unknown>, "name"));
+  for (const item of items) {
+    if (item.monitor) {
+      // 保持原名的监控节点：完整名与主体都占位，后面拼出的同主体名字必须让开
+      if (!item.render.applied || !item.parts) {
+        usedNames.add(item.before);
+        usedNames.add(splitMonitorTrafficTail(item.before).body);
+      }
       continue;
     }
-    if (!render.applied) usedNames.add(render.name);
+    if (item.infoNode) {
+      usedNames.add(item.before);
+      continue;
+    }
+    if (!item.render.applied) usedNames.add(item.render.name);
   }
 
   const next: T[] = [];
   let hitCount = 0;
-  for (const { node, key, infoNode, render } of renders) {
-    const before = readString(node as Record<string, unknown>, "name");
-    // 信息节点原样输出：它的名字是跨模块契约，不是可装饰的显示名
-    if (infoNode || !render.applied) {
+  for (const item of items) {
+    const { node, key, before, render } = item;
+
+    if (item.monitor) {
+      const parts = item.parts;
+      // 补不出流量尾巴就不改名：宁可保持原名，也不要把它变成可连接代理
+      if (!parts) {
+        next.push(node);
+        if (render.missing.length > 0) {
+          hits.set(key, { before, after: before, missing: render.missing, applied: false });
+        }
+        continue;
+      }
+      let body = parts.body;
+      let composed = joinMonitorName(body, parts.tail);
+      // 去重后缀要插在主体后面：拼到尾巴后面会让 `｜ 67.7G/250G (2)` 不再被识别
+      for (
+        let suffix = 2;
+        composed && (usedNames.has(body) || usedNames.has(composed));
+        suffix += 1
+      ) {
+        body = `${parts.body} (${suffix})`;
+        composed = joinMonitorName(body, parts.tail);
+      }
+      if (!composed) {
+        next.push(node);
+        continue;
+      }
+      usedNames.add(body);
+      usedNames.add(composed);
+      if (composed === before) {
+        next.push(node);
+        if (render.missing.length > 0) {
+          hits.set(key, { before, after: before, missing: render.missing, applied: false });
+        }
+        continue;
+      }
+      hitCount += 1;
+      hits.set(key, { before, after: composed, missing: render.missing, applied: true });
+      next.push({ ...(node as Record<string, unknown>), name: composed } as T);
+      continue;
+    }
+
+    // 机场信息节点原样输出：它的名字是跨模块契约，不是可装饰的显示名
+    if (item.infoNode || !render.applied) {
       next.push(node);
       // 名字没变但有空变量时也要记一笔：界面上要提示「这个节点的 {ip} 为空」
-      if (!infoNode && render.missing.length > 0) {
+      if (!item.infoNode && render.missing.length > 0) {
         hits.set(key, { before, after: before, missing: render.missing, applied: false });
       }
       continue;

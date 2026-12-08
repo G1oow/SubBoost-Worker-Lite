@@ -276,3 +276,43 @@ describe("buildMonitorTrafficNodes", () => {
     expect(nodes).toHaveLength(1);
   });
 });
+
+describe("buildMonitorTrafficNodes 的模板取值", () => {
+  const raw = (node: unknown) => node as Record<string, unknown>;
+
+  it("attaches the traffic breakdown the naming template reads", () => {
+    const [node] = buildMonitorTrafficNodes([
+      {
+        id: "srv-1",
+        name: "新加坡 01",
+        region: "SG",
+        traffic_limit: "250",
+        net_rx_monthly: GB * 60,
+        net_tx_monthly: GB * 7.7,
+      },
+    ]);
+    expect(node.name).toBe("🇸🇬 SG 新加坡 01 ｜ 67.7G/250G");
+    expect(node).toMatchObject({
+      _monitorServerId: "srv-1",
+      _monitorName: "新加坡 01",
+      _monitorUsed: "67.7G",
+      _monitorTotal: "250G",
+      _monitorLeft: "182G",
+      _monitorPercent: "27%",
+      _monitorTrafficTail: "67.7G/250G",
+    });
+  });
+
+  it("leaves total/left/percent empty when the limit is missing", () => {
+    // 没有分母就不编造剩余与百分比，模板里这些变量会按「取不到值」提示
+    const [node] = buildMonitorTrafficNodes([
+      { id: "srv-2", name: "无上限", net_rx_monthly: GB * 3 },
+    ]);
+    expect(node.name).toBe("无上限 ｜ 3G");
+    expect(raw(node)._monitorUsed).toBe("3G");
+    expect(raw(node)._monitorTrafficTail).toBe("3G");
+    expect(raw(node)._monitorTotal).toBeUndefined();
+    expect(raw(node)._monitorLeft).toBeUndefined();
+    expect(raw(node)._monitorPercent).toBeUndefined();
+  });
+});

@@ -805,6 +805,7 @@ export function SourcesPanel({
                 onChange={(next) => setNodesDialog({ ...nodesDialog, template: next })}
                 sourceName={nodesDialog.source.name}
                 nodes={nodesDialog.data?.nodes ?? []}
+                monitorVariables={nodesDialog.source.kind === "monitor"}
               />
               {nodesDialog.source.kind === "monitor" ? (
                 <InlineNote tone="warning">

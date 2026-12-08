@@ -150,6 +150,18 @@ export type NodeSummary = {
   renamed: boolean;
   /** 名字是谁改的：手动逐节点改名，还是命名模板 */
   renameSource?: "manual" | "template";
+  /**
+   * 监控源的流量明细，命名模板的 `{monitorName}` / `{monitorUsed}` 等取这几项。
+   * 普通节点没有该字段。
+   */
+  monitor?: {
+    name: string;
+    used: string;
+    total?: string;
+    left?: string;
+    percent?: string;
+    tail: string;
+  };
 };
 
 export type ParseNodesResponse = {

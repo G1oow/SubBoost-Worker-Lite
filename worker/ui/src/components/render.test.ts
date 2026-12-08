@@ -20,7 +20,7 @@ import { TokenGate } from "./token-gate";
 import type { AppState, DashboardStats, SourceNodesResponse } from "../lib/types";
 
 const STATE: AppState = {
-  app: { name: "SubBoost Lite", version: "1.13.0" },
+  app: { name: "SubBoost Lite", version: "1.14.0" },
   sources: [
     {
       id: "s1",
@@ -93,7 +93,7 @@ describe("admin UI rendering", () => {
       )
     );
     expect(html).toContain("SubBoost Lite");
-    expect(html).toContain("v1.13.0");
+    expect(html).toContain("v1.14.0");
     expect(html).toContain("content");
   });
 
@@ -787,6 +787,55 @@ describe("dashboard and node rename rendering", () => {
     );
     expect(html).toContain("HK01 HK 香港 01");
     expect(html).toContain("JP02 JP 东京 02");
+  });
+
+  it("only shows the monitor variables for monitor sources", () => {
+    const plain = renderToStaticMarkup(
+      React.createElement(NodeNameTemplateEditor, { template: "", onChange: () => {} })
+    );
+    expect(plain).not.toContain("服务器名");
+    expect(plain).not.toContain("{monitorName}");
+
+    const monitor = renderToStaticMarkup(
+      React.createElement(NodeNameTemplateEditor, {
+        template: "",
+        onChange: () => {},
+        monitorVariables: true,
+      })
+    );
+    expect(monitor).toContain("服务器名");
+    expect(monitor).toContain("剩余流量");
+    expect(monitor).toContain("{monitorUsed}");
+    expect(monitor).toContain("｜ 已用/总量");
+  });
+
+  it("previews monitor variables and keeps the traffic tail", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(NodeNameTemplateEditor, {
+        template: "{regionCode}{index:2} {monitorName} {monitorLeft}",
+        onChange: () => {},
+        monitorVariables: true,
+        nodes: [
+          {
+            key: "0123456789abcdef",
+            name: "🇸🇬 SG 新加坡 01 ｜ 67.7G/250G",
+            originName: "🇸🇬 SG 新加坡 01 ｜ 67.7G/250G",
+            type: "direct",
+            renamed: false,
+            monitor: {
+              name: "新加坡 01",
+              used: "67.7G",
+              total: "250G",
+              left: "182G",
+              percent: "27%",
+              tail: "67.7G/250G",
+            },
+          },
+        ],
+      })
+    );
+    // 模板没写尾巴，预览把它补回去，和保存后生成的名字一致
+    expect(html).toContain("SG01 新加坡 01 182G ｜ 67.7G/250G");
   });
 
   it("renders an empty state when the template is blank", () => {

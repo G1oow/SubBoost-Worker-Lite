@@ -26,6 +26,14 @@ const MAX_MONITOR_NODE_NAME_LENGTH = 120;
  */
 export const MONITOR_SERVER_ID_KEY = "_monitorServerId";
 
+/** 以下内部键只给命名模板取值；`_` 前缀保证不进 YAML 与内容指纹 */
+export const MONITOR_SERVER_NAME_KEY = "_monitorName";
+export const MONITOR_USED_KEY = "_monitorUsed";
+export const MONITOR_TOTAL_KEY = "_monitorTotal";
+export const MONITOR_LEFT_KEY = "_monitorLeft";
+export const MONITOR_PERCENT_KEY = "_monitorPercent";
+export const MONITOR_TRAFFIC_TAIL_KEY = "_monitorTrafficTail";
+
 /**
  * 名称与流量之间的分隔符。
  *
@@ -214,6 +222,59 @@ function clampName(name: string): string {
   return name.slice(0, MAX_MONITOR_NODE_NAME_LENGTH);
 }
 
+/** 一条监控节点的流量展示值：全是字符串，命名模板直接拿去拼名字 */
+export type MonitorTrafficBreakdown = {
+  /** 已用字节 */
+  usedBytes: number;
+  /** 上限字节；未配置上限时为 undefined */
+  limitBytes?: number;
+  /** 已用（紧凑：`67.7G`） */
+  used: string;
+  /** 总量（`250G`）；无上限为空串 */
+  total: string;
+  /** 剩余（`182.3G`）；无上限为空串 */
+  left: string;
+  /** 使用率（`27%`）；无上限为空串 */
+  percent: string;
+  /** 名字里的流量尾巴：`67.7G/250G`；无上限时只有已用 */
+  tail: string;
+};
+
+/**
+ * 监控节点的流量展示值。
+ *
+ * 节点名、模板变量、订阅白名单都从这里取，避免「名字里写 67.7G、变量算出来 68G」
+ * 这类两处各算一遍的漂移。上限无效时只给已用：剩余与百分比没有分母，不编造。
+ */
+export function monitorTrafficBreakdown(server: MonitorServerTraffic): MonitorTrafficBreakdown {
+  const limitGb = parseTrafficLimitGb(server.traffic_limit);
+  const usedBytes = computeTrafficUsageBytes(
+    server.net_rx_monthly,
+    server.net_tx_monthly,
+    server.traffic_calc_type
+  );
+  const used = formatTrafficBytesCompact(usedBytes);
+  if (limitGb === undefined) {
+    return { usedBytes, used, total: "", left: "", percent: "", tail: used };
+  }
+
+  const limitBytes = limitGb * GB;
+  const total = formatTrafficBytesCompact(limitBytes);
+  const left = formatTrafficBytesCompact(Math.max(limitBytes - usedBytes, 0));
+  // 超用是常态，百分比封顶到三位数，免得名字被 `12345%` 撑爆
+  const percent = `${Math.min(Math.round((usedBytes / limitBytes) * 100), 999)}%`;
+  return { usedBytes, limitBytes, used, total, left, percent, tail: `${used}/${total}` };
+}
+
+/** 服务器名：上游空值时用「源名 + 序号」兜底，节点名与模板取同一份值 */
+function monitorServerLabel(
+  server: MonitorServerTraffic,
+  index: number,
+  fallbackName = "服务器"
+): string {
+  return sanitizeServerName(server.name) || `${fallbackName} ${index + 1}`;
+}
+
 /**
  * 单台服务器的节点名。
  *
@@ -225,37 +286,31 @@ function clampName(name: string): string {
  * 流量是补充信息；名字被截断比数字被截断更影响使用。
  * 分隔符用全角竖线，比 `-` / `|` 更醒目，也不会和名字里的半角字符打架。
  */
-export function formatMonitorTrafficNodeName(
+function composeMonitorNodeName(
   server: MonitorServerTraffic,
   index: number,
-  fallbackName = "服务器"
+  fallbackName: string | undefined,
+  traffic: MonitorTrafficBreakdown
 ): string | null {
-  const limitGb = parseTrafficLimitGb(server.traffic_limit);
-  const usedBytes = computeTrafficUsageBytes(
-    server.net_rx_monthly,
-    server.net_tx_monthly,
-    server.traffic_calc_type
-  );
-
   // 上限无效但也没用量：这条节点没有任何信息量，不出
-  if (limitGb === undefined && usedBytes <= 0) return null;
+  if (traffic.limitBytes === undefined && traffic.usedBytes <= 0) return null;
 
-  const name = sanitizeServerName(server.name) || `${fallbackName} ${index + 1}`;
+  const name = monitorServerLabel(server, index, fallbackName);
   const flag = regionFlag(server.region);
   const regionCode = normalizeRegionCode(server.region);
   // 旗帜与地区码可能都缺失，避免留下两个连续空格
   const lead = [flag, regionCode].filter(Boolean).join(" ");
   const prefix = lead ? `${lead} ${name}` : name;
+  return clampName(`${prefix}${MONITOR_TRAFFIC_SEPARATOR}${traffic.tail}`);
+}
 
-  if (limitGb === undefined) {
-    return clampName(`${prefix}${MONITOR_TRAFFIC_SEPARATOR}${formatTrafficBytesCompact(usedBytes)}`);
-  }
-
-  const limitBytes = limitGb * GB;
-  return clampName(
-    `${prefix}${MONITOR_TRAFFIC_SEPARATOR}` +
-      `${formatTrafficBytesCompact(usedBytes)}/${formatTrafficBytesCompact(limitBytes)}`
-  );
+/** 单台服务器的节点名；这台服务器没有任何可展示的信息时返回 null */
+export function formatMonitorTrafficNodeName(
+  server: MonitorServerTraffic,
+  index: number,
+  fallbackName = "服务器"
+): string | null {
+  return composeMonitorNodeName(server, index, fallbackName, monitorTrafficBreakdown(server));
 }
 
 /**
@@ -290,7 +345,8 @@ export function buildMonitorTrafficNodes(
       if (!id || !wanted.has(id)) continue;
     }
 
-    const name = formatMonitorTrafficNodeName(server, index, options.fallbackName);
+    const traffic = monitorTrafficBreakdown(server);
+    const name = composeMonitorNodeName(server, index, options.fallbackName, traffic);
     if (!name) continue;
     // 同名（例如两台服务器重名且流量相同）只留一条：Clash 里 proxies.name 必须唯一
     if (seenNames.has(name)) continue;
@@ -301,6 +357,13 @@ export function buildMonitorTrafficNodes(
       name,
       type: "direct",
       ...(serverId ? { [MONITOR_SERVER_ID_KEY]: serverId } : {}),
+      // 以下字段只给命名模板取值，`_` 前缀保证不进订阅与指纹
+      [MONITOR_SERVER_NAME_KEY]: monitorServerLabel(server, index, options.fallbackName),
+      [MONITOR_USED_KEY]: traffic.used,
+      ...(traffic.total ? { [MONITOR_TOTAL_KEY]: traffic.total } : {}),
+      ...(traffic.left ? { [MONITOR_LEFT_KEY]: traffic.left } : {}),
+      ...(traffic.percent ? { [MONITOR_PERCENT_KEY]: traffic.percent } : {}),
+      [MONITOR_TRAFFIC_TAIL_KEY]: traffic.tail,
     } as unknown as ParsedNode;
     nodes.push(node);
   }

@@ -1,6 +1,14 @@
 import { isSubscriptionInfoNodeName } from "@subboost/core/subscription/info-node-name";
 import { getNodeOriginName, getNodeSourceIds, ORIGIN_NAME_KEY } from "@subboost/core/subscription/node-source-state";
 import { applyNodeNameTemplate } from "@subboost/core/node-name-template";
+import {
+  MONITOR_LEFT_KEY,
+  MONITOR_PERCENT_KEY,
+  MONITOR_SERVER_NAME_KEY,
+  MONITOR_TOTAL_KEY,
+  MONITOR_TRAFFIC_TAIL_KEY,
+  MONITOR_USED_KEY,
+} from "@subboost/core/subscription/monitor-traffic-nodes";
 import { lookupIpCountry, type IpCountryLookup } from "@subboost/core/geo/ip-country";
 import type { ParsedNode } from "@subboost/core/types/node";
 import {
@@ -149,6 +157,35 @@ function nodeOriginName(node: ParsedNode): string {
 }
 
 /**
+ * 监控源的流量明细，供管理端的模板预览使用。
+ *
+ * 预览必须和生成链路算出同一个名字，所以把节点上的 `_monitor*` 原样带出去，
+ * 前端再还原成同名内部键，喂给同一个模板函数求值。
+ */
+function monitorSummaryOf(node: ParsedNode): NodeSummary["monitor"] | undefined {
+  const record = node as unknown as Record<string, unknown>;
+  const read = (key: string): string => {
+    const value = record[key];
+    return typeof value === "string" ? value.trim() : "";
+  };
+  const name = read(MONITOR_SERVER_NAME_KEY);
+  const used = read(MONITOR_USED_KEY);
+  const tail = read(MONITOR_TRAFFIC_TAIL_KEY);
+  if (!name || !used || !tail) return undefined;
+  const total = read(MONITOR_TOTAL_KEY);
+  const left = read(MONITOR_LEFT_KEY);
+  const percent = read(MONITOR_PERCENT_KEY);
+  return {
+    name,
+    used,
+    tail,
+    ...(total ? { total } : {}),
+    ...(left ? { left } : {}),
+    ...(percent ? { percent } : {}),
+  };
+}
+
+/**
  * 按「已解析的显示名表」构造节点摘要；改名来源一并带出，供界面区分手动与模板。
  *
  * `country` 是 IP 库给出的两位国家/地区码：管理端的模板预览要用它算 `{flag}`，
@@ -172,6 +209,7 @@ export function toNodeSummary(
   const name = hit?.name ?? originName;
   const server = nodeServer(node);
   const country = server ? ipCountry(server) : "";
+  const monitor = monitorSummaryOf(node);
   return {
     key,
     renameKey,
@@ -181,6 +219,7 @@ export function toNodeSummary(
     ...(server ? { server } : {}),
     ...(nodePort(node) !== undefined ? { port: nodePort(node) } : {}),
     ...(country ? { country } : {}),
+    ...(monitor ? { monitor } : {}),
     renamed: Boolean(hit && name !== originName),
     ...(hit && name !== originName ? { renameSource: hit.source } : {}),
   };

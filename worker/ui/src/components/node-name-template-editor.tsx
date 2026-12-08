@@ -9,11 +9,20 @@ import { Input } from "@subboost/ui/components/ui/input";
 import { InlineNote } from "@subboost/ui/components/ui/inline-note";
 import {
   NODE_NAME_TEMPLATE_MAX_LENGTH,
+  NODE_NAME_TEMPLATE_MONITOR_VARIABLES,
   NODE_NAME_TEMPLATE_VARIABLES,
   applyNodeNameTemplate,
   validateNodeNameTemplate,
   type NodeNameTemplateVariable,
 } from "@subboost/core/node-name-template";
+import {
+  MONITOR_LEFT_KEY,
+  MONITOR_PERCENT_KEY,
+  MONITOR_SERVER_NAME_KEY,
+  MONITOR_TOTAL_KEY,
+  MONITOR_TRAFFIC_TAIL_KEY,
+  MONITOR_USED_KEY,
+} from "@subboost/core/subscription/monitor-traffic-nodes";
 import { cn } from "@subboost/ui/lib/utils";
 import type { NodeSummary } from "../lib/types";
 
@@ -30,7 +39,17 @@ const VARIABLE_LABEL: Record<NodeNameTemplateVariable, string> = {
   region: "地区名称",
   regionCode: "地区码",
   index: "序号",
+  monitorName: "服务器名",
+  monitorUsed: "已用流量",
+  monitorTotal: "流量总量",
+  monitorLeft: "剩余流量",
+  monitorPercent: "使用率",
 };
+
+/** 监控源专属变量：普通源的编辑器里隐藏这些按钮 */
+const MONITOR_ONLY_VARIABLES = new Set<NodeNameTemplateVariable>(
+  NODE_NAME_TEMPLATE_MONITOR_VARIABLES
+);
 
 /** 预览里最多对比多少行，够看出效果又不至于把弹窗撑长 */
 const PREVIEW_LIMIT = 5;
@@ -42,6 +61,8 @@ export type NodeNameTemplateEditorProps = {
   sourceName?: string;
   /** 当前源的节点，用于内联预览 */
   nodes?: NodeSummary[];
+  /** 监控源：额外提供 `{monitorName}` 等流量变量，并且名字必须保留流量尾巴 */
+  monitorVariables?: boolean;
   className?: string;
 };
 
@@ -49,7 +70,8 @@ export type NodeNameTemplateEditorProps = {
  * 把节点摘要还原成模板求值需要的形状。
  *
  * 预览必须与生成链路算得一样，所以不另写一套：这里只是把 `originName` 摆回 `name`
- * （生成时快照里存的就是上游原名，逐节点改名表在这一步之后才套用）。
+ * （生成时快照里存的就是上游原名，逐节点改名表在这一步之后才套用），
+ * 再把摘要里的流量明细还原成节点上的 `_monitor*` 内部键。
  */
 function toPreviewNode(node: NodeSummary) {
   return {
@@ -57,6 +79,16 @@ function toPreviewNode(node: NodeSummary) {
     type: node.type,
     server: node.server,
     port: node.port,
+    ...(node.monitor
+      ? {
+          [MONITOR_SERVER_NAME_KEY]: node.monitor.name,
+          [MONITOR_USED_KEY]: node.monitor.used,
+          [MONITOR_TRAFFIC_TAIL_KEY]: node.monitor.tail,
+          ...(node.monitor.total ? { [MONITOR_TOTAL_KEY]: node.monitor.total } : {}),
+          ...(node.monitor.left ? { [MONITOR_LEFT_KEY]: node.monitor.left } : {}),
+          ...(node.monitor.percent ? { [MONITOR_PERCENT_KEY]: node.monitor.percent } : {}),
+        }
+      : {}),
   };
 }
 /**
@@ -70,10 +102,21 @@ export function NodeNameTemplateEditor({
   onChange,
   sourceName,
   nodes = [],
+  monitorVariables = false,
   className,
 }: NodeNameTemplateEditorProps) {
   const inputRef = React.useRef<HTMLInputElement>(null);
   const validation = React.useMemo(() => validateNodeNameTemplate(template), [template]);
+  // 普通源隐藏监控专属按钮：这些变量在普通节点上恒为空，摆出来只会让人以为能用
+  const variables = React.useMemo(
+    () =>
+      monitorVariables
+        ? NODE_NAME_TEMPLATE_VARIABLES
+        : NODE_NAME_TEMPLATE_VARIABLES.filter(
+            (variable) => !MONITOR_ONLY_VARIABLES.has(variable)
+          ),
+    [monitorVariables]
+  );
 
   /*
    * `{flag}` 在 Worker 侧是按内置 IP 库判断的；预览没有那份 1MB 数据，
@@ -145,6 +188,13 @@ export function NodeNameTemplateEditor({
             {"{regionCode}"} 先按 IP 归属地判断，查不到（域名节点、IPv6）时用节点名里的地区码；
             {"{index}"} 是源内序号，写成 {"{index:2}"} 会补成 01。
           </p>
+          {monitorVariables ? (
+            <p className="mt-1 text-2xs text-fg-45">
+              监控节点另有 {"{monitorName}"}、{"{monitorUsed}"}、{"{monitorTotal}"}、
+              {"{monitorLeft}"}、{"{monitorPercent}"}；名字结尾的「｜ 已用/总量」会保留，
+              模板没写也会自动补上。
+            </p>
+          ) : null}
         </div>
         <Badge variant="outline" className="shrink-0">
           {template.length}/{NODE_NAME_TEMPLATE_MAX_LENGTH}
@@ -175,7 +225,7 @@ export function NodeNameTemplateEditor({
         </div>
 
         <div className="flex flex-wrap gap-1.5">
-          {NODE_NAME_TEMPLATE_VARIABLES.map((variable) => (
+          {variables.map((variable) => (
             <Button
               key={variable}
               type="button"

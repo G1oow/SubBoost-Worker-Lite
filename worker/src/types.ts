@@ -328,6 +328,24 @@ export type NodeSummary = {
    * 界面据此区分「我手输的名字」和「模板算出来的名字」。
    */
   renameSource?: "manual" | "template";
+  /**
+   * 监控源的流量明细：命名模板的 `{monitorName}` / `{monitorUsed}` 等就取这几项。
+   * 普通节点没有该字段；管理端预览把它还原成节点上的 `_monitor*` 内部键再求值。
+   */
+  monitor?: {
+    /** 探针里的服务器名，不含旗帜、地区码与流量 */
+    name: string;
+    /** 已用（`67.7G`） */
+    used: string;
+    /** 总量（`250G`）；未配置上限时缺省 */
+    total?: string;
+    /** 剩余（`182.3G`）；未配置上限时缺省 */
+    left?: string;
+    /** 使用率（`27%`）；未配置上限时缺省 */
+    percent?: string;
+    /** 名字里的流量尾巴（`67.7G/250G`），补回信息节点格式时用 */
+    tail: string;
+  };
 };
 
 
