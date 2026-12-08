@@ -51,6 +51,16 @@ export function NodeRenameEditor({
   className,
 }: NodeRenameEditorProps) {
   const [query, setQuery] = React.useState("");
+  /**
+   * 输入框的临时值。
+   *
+   * `renames` 里不保留「改成原名」这种空操作，所以输入框不能直接由它派生：
+   * 用户把原名粘进来准备改一改时，值会立刻等于原名、条目被删，输入框随即清空，
+   * 根本没法在原名基础上编辑。草稿让「等于原名」成为一个合法的中间态，
+   * 失焦时再收敛回空。
+   */
+  const [draft, setDraft] = React.useState<Record<string, string>>({});
+  const valueOf = (key: string): string => draft[key] ?? renames[key] ?? "";
   const normalizedQuery = query.trim().toLowerCase();
   const visible = React.useMemo(
     () => nodes.filter((node) => matchesQuery(node, normalizedQuery)),
@@ -62,12 +72,26 @@ export function NodeRenameEditor({
   );
 
   const setName = (node: NodeSummary, rawValue: string) => {
-    const value = rawValue.trim();
     const key = renameKeyOf(node);
+    setDraft((current) => ({ ...current, [key]: rawValue }));
+    const value = rawValue.trim();
     const next: NodeRenames = { ...renames };
+    // 等于原名等价于没改：不写进 renames，但草稿保留，用户还能继续编辑
     if (!value || value === node.originName.trim()) delete next[key];
     else next[key] = value;
     onChange(next);
+  };
+
+  /** 失焦收敛：空值与「仍是原名」的草稿不再留在输入框里，视觉上回到未改名 */
+  const commitDraft = (node: NodeSummary) => {
+    const key = renameKeyOf(node);
+    setDraft((current) => {
+      const value = (current[key] ?? "").trim();
+      if (value && value !== node.originName.trim()) return current;
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
   };
 
   return (
@@ -145,8 +169,9 @@ export function NodeRenameEditor({
                     ) : null}
                   </div>
                   <Input
-                    value={renames[renameKey] ?? ""}
+                    value={valueOf(renameKey)}
                     onChange={(event) => setName(node, event.target.value)}
+                    onBlur={() => commitDraft(node)}
                     placeholder={
                       node.renameSource === "template" && !renamed ? node.name : "填入新名称"
                     }
