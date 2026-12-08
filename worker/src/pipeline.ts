@@ -72,8 +72,11 @@ export type GetOrGenerateResult =
  * 5：多了 `v2raynLinks`（`?format=v2rayn` 的正文），同样必须重算。
  * 6：跨源合并对信息节点改用「名称 + 内容」去重，并接入监控源（`kind: "monitor"`）；
  *    旧缓存里那些被吞掉的信息节点与缺失的流量节点必须重算。
+ * 7：节点排序阶段对信息节点同样按「名称 + 内容」判重。信息节点的节点体都是
+ *    `{type:"direct"}`，指纹一致，旧逻辑只留第一条：只改代码不换哈希的话，
+ *    「代码改了、客户端还只看到一个流量节点」会原样复现。
  */
-export const GENERATOR_CACHE_VERSION = 6;
+export const GENERATOR_CACHE_VERSION = 7;
 
 export async function computeConfigHash(config: Record<string, unknown>): Promise<string> {
   return sha256Hex(stableJsonStringify({ generator: GENERATOR_CACHE_VERSION, config }));

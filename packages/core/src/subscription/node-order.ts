@@ -1,4 +1,5 @@
 import { isRenameKey, nodeRenameKey } from "../node-rename-key";
+import { isSubscriptionInfoNodeName } from "./info-node-name";
 import type { ParsedNode } from "../types/node";
 
 /**
@@ -30,35 +31,57 @@ export function normalizeNodeOrder(value: unknown): string[] {
 }
 
 /**
+ * 排序阶段的判重身份。
+ *
+ * 普通节点用内容指纹就够：上游合并已按指纹去重，这里只是兜底。
+ * 信息节点不行——`剩余流量：…`、`🇸🇬 SG 名称 ｜ 70G/250G` 这类节点的节点体都是
+ * `{type:"direct"}`，指纹完全一致，只按指纹判重会把它们并成一条，必须把名称算进去。
+ * 与 `mergeNodeDedupeKey` 保持同一套语义，两处口径分叉就会「合并时还在、排序后消失」。
+ */
+function nodeOrderIdentity(node: ParsedNode): string {
+  const key = nodeRenameKey(node);
+  const name = typeof node.name === "string" ? node.name.trim() : "";
+  return isSubscriptionInfoNodeName(name) ? `${name}\u0000${key}` : key;
+}
+
+/**
  * 按顺序表稳定重排节点。
  *
  * 返回新数组；顺序表为空或没有任何命中时原样返回入参，避免调用方白拷贝一次大数组。
+ *
+ * 顺序表存的是内容指纹，而一个指纹可能对应多个节点（见 `nodeOrderIdentity`），
+ * 所以索引按「指纹 → 节点组」保存，命中时把整组按原相对顺序放到该位置。
  */
 export function applyNodeOrder<T extends ParsedNode>(nodes: T[], order: string[]): T[] {
   if (order.length === 0 || nodes.length === 0) return nodes;
 
-  const byKey = new Map<string, T>();
+  const byKey = new Map<string, T[]>();
   for (const node of nodes) {
     const key = nodeRenameKey(node);
-    // 上游已按内容指纹去重；这里保留首次出现只是兜底
-    if (!byKey.has(key)) byKey.set(key, node);
+    const group = byKey.get(key);
+    if (group) group.push(node);
+    else byKey.set(key, [node]);
   }
 
-  const used = new Set<string>();
+  const emitted = new Set<string>();
   const head: T[] = [];
   for (const key of order) {
-    const node = byKey.get(key);
-    if (!node || used.has(key)) continue;
-    used.add(key);
-    head.push(node);
+    const group = byKey.get(key);
+    if (!group) continue;
+    for (const node of group) {
+      const identity = nodeOrderIdentity(node);
+      if (emitted.has(identity)) continue;
+      emitted.add(identity);
+      head.push(node);
+    }
   }
   if (head.length === 0) return nodes;
 
   const out = [...head];
   for (const node of nodes) {
-    const key = nodeRenameKey(node);
-    if (used.has(key)) continue;
-    used.add(key);
+    const identity = nodeOrderIdentity(node);
+    if (emitted.has(identity)) continue;
+    emitted.add(identity);
     out.push(node);
   }
   return out;

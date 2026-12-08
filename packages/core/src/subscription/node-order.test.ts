@@ -72,4 +72,31 @@ describe("applyNodeOrder", () => {
     const next = applyNodeOrder([a, twin, b], [nodeRenameKey(b), nodeRenameKey(a)]);
     expect(next.map((item) => item.name)).toEqual(["B", "A"]);
   });
+
+  it("keeps every information node sharing one key, grouped where the order points", () => {
+    // 监控源产出的流量节点节点体都是 {type:"direct"}，内容指纹完全一致
+    const info = (name: string) => ({ name, type: "direct" }) as ParsedNode;
+    const sg = info("🇸🇬 SG 演示 01 ｜ 67.7G/250G");
+    const hk = info("🇭🇰 HK 演示 02 ｜ 9.4G/1T");
+    const next = applyNodeOrder([a, sg, hk, b], [nodeRenameKey(b), nodeRenameKey(sg)]);
+    expect(next.map((item) => item.name)).toEqual([
+      "B",
+      "🇸🇬 SG 演示 01 ｜ 67.7G/250G",
+      "🇭🇰 HK 演示 02 ｜ 9.4G/1T",
+      "A",
+    ]);
+  });
+
+  it("keeps information nodes the order table does not mention", () => {
+    const info = (name: string) => ({ name, type: "direct" }) as ParsedNode;
+    const sg = info("🇸🇬 SG 演示 01 ｜ 67.7G/250G");
+    const hk = info("🇭🇰 HK 演示 02 ｜ 9.4G/1T");
+    const next = applyNodeOrder([a, sg, hk, b], [nodeRenameKey(b)]);
+    expect(next.map((item) => item.name)).toEqual([
+      "B",
+      "A",
+      "🇸🇬 SG 演示 01 ｜ 67.7G/250G",
+      "🇭🇰 HK 演示 02 ｜ 9.4G/1T",
+    ]);
+  });
 });

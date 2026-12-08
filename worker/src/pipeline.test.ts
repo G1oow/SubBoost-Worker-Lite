@@ -1533,4 +1533,37 @@ describe("监控源（kind: monitor）", () => {
     if (second.kind !== "ok") return;
     expect(proxiesFrom(second.cache.yaml)[0].name).toContain("400G/1T");
   });
+
+  it("保存过节点顺序后，同一监控源的多台服务器仍全部输出", async () => {
+    // 回归：信息节点的节点体都是 {type:"direct"}，内容指纹完全一致。排序阶段原先把
+    // 「指纹 → 单个节点」建索引，命中一个指纹就把同指纹的其余节点当重复丢掉，
+    // 表现是「源里 5 台服务器，订阅与节点排序画布都只剩 1 台」。
+    h.deps.fetchText = monitorFetch([
+      { id: "a", name: "香港 01", traffic_limit: "1000", net_rx_monthly: 100 * 1024 ** 3 },
+      { id: "b", name: "日本 01", traffic_limit: "500", net_rx_monthly: 50 * 1024 ** 3 },
+      { id: "c", name: "新加坡 01", traffic_limit: "250", net_rx_monthly: 25 * 1024 ** 3 },
+    ]);
+    const [source] = await h.store.saveSources([
+      {
+        name: "监控",
+        kind: "monitor",
+        monitorConfig: { baseUrl: "https://monitor.example.com" },
+      },
+    ]);
+    // 顺序表里放一条指向这类节点内容指纹的条目：等价于用户在画布上排过一次序
+    await h.store.putConfig({
+      nodeOrder: [nodeRenameKey({ name: "占位", type: "direct" } as ParsedNode)],
+    });
+
+    const { token } = await h.store.createSubscription({ name: "s", sourceIds: [source.id] });
+    const result = await getOrGenerateSubscription(h.deps, token);
+    expect(result.kind).toBe("ok");
+    if (result.kind !== "ok") return;
+
+    expect(proxiesFrom(result.cache.yaml).map((node) => node.name)).toEqual([
+      "香港 01 ｜ 100G/1T",
+      "日本 01 ｜ 50G/500G",
+      "新加坡 01 ｜ 25G/250G",
+    ]);
+  });
 });
