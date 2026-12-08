@@ -202,7 +202,7 @@ describe("formatMonitorTrafficNodeName", () => {
 
 describe("info node recognition", () => {
   it("recognises the monitor format but not ordinary names with a pipe", () => {
-    expect(isSubscriptionInfoNodeName("🇸🇬 SG 三网伪家宽 ｜ 67.7G/250G")).toBe(true);
+    expect(isSubscriptionInfoNodeName("🇸🇬 SG 新加坡 01 ｜ 67.7G/250G")).toBe(true);
     expect(isSubscriptionInfoNodeName("某机器 ｜ 10G")).toBe(true);
     // 名字里带竖线但不是流量尾巴：不能误判成信息节点
     expect(isSubscriptionInfoNodeName("HK 01 ｜ 专线")).toBe(false);

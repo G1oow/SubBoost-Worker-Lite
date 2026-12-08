@@ -164,7 +164,7 @@ export type MonitorServerPreview = {
   /** 流量上限（GB）；上游填了带单位的文本时为 undefined */
   limitGb?: number;
   usedBytes: number;
-  /** 预览节点名，例如 `🇸🇬 SG 三网伪家宽 ｜ 67.7G/1T` */
+  /** 预览节点名，例如 `🇸🇬 SG 新加坡 01 ｜ 67.7G/1T` */
   preview: string;
 };
 
