@@ -15,6 +15,7 @@ import {
 } from "@subboost/ui/components/ui/dialog";
 import { FormField } from "@subboost/ui/components/ui/form-field";
 import { IconButton } from "@subboost/ui/components/ui/icon-button";
+import { InlineNote } from "@subboost/ui/components/ui/inline-note";
 import { Input } from "@subboost/ui/components/ui/input";
 import { LoadingButton } from "@subboost/ui/motion/loading-button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@subboost/ui/components/ui/select";
@@ -805,6 +806,11 @@ export function SourcesPanel({
                 sourceName={nodesDialog.source.name}
                 nodes={nodesDialog.data?.nodes ?? []}
               />
+              {nodesDialog.source.kind === "monitor" ? (
+                <InlineNote tone="warning">
+                  每台服务器是一条信息节点。改名时请保留「｜ 已用/总量」后缀，否则这个节点会被当成可连接的代理节点，进入测速组与业务组。
+                </InlineNote>
+              ) : null}
               <NodeRenameEditor
                 nodes={nodesDialog.data?.nodes ?? []}
                 renames={nodesDialog.renames}

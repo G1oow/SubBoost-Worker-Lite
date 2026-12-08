@@ -277,6 +277,9 @@ export function SubscriptionsPanel({
     try {
       const result = await onLoadMonitorNodes(subscriptionId);
       setMonitorNodeOptions(result.nodes);
+      // 回显用端点归一化后的值（服务器 id）：订阅里可能还存着旧展示名，
+      // 直接拿它当勾选值会导致「看着已勾选、保存后全丢」。
+      setSelectedMonitorNodes(result.selected);
     } catch {
       // 拉不到不影响保存，只是这次没法勾选
       setMonitorNodeOptions([]);
@@ -351,10 +354,12 @@ export function SubscriptionsPanel({
     const sourceMode: SubscriptionSourceMode = bindAllSources ? "all" : "explicit";
     const sourceIds = bindAllSources ? [] : selected.filter((id) => knownSourceIds.has(id));
     const chainIds = selectedChains.filter((id) => knownChainIds.has(id));
-    // 监控白名单只保留这次真的在候选列表里出现过的名字，避免留下已下线的服务器
-    const knownMonitorNames = new Set(monitorNodeOptions.map((node) => node.name));
-    const monitorNodeIds = selectedMonitorNodes.filter((nodeName) =>
-      knownMonitorNames.size === 0 ? true : knownMonitorNames.has(nodeName)
+    // 监控白名单只保留这次真的在候选列表里出现过的值，避免留下已下线的服务器
+    const knownMonitorValues = new Set(
+      monitorNodeOptions.map((node) => node.serverId ?? node.name)
+    );
+    const monitorNodeIds = selectedMonitorNodes.filter((value) =>
+      knownMonitorValues.size === 0 ? true : knownMonitorValues.has(value)
     );
     try {
       if (editingId) {
@@ -874,12 +879,14 @@ export function SubscriptionsPanel({
                   <>
                     <div className="grid gap-2">
                       {monitorNodeOptions.map((node) => {
-                        const checked = selectedMonitorNodes.includes(node.name);
+                        // 勾选值与存储都用服务器 id：展示名会随流量数字与改名变化
+                        const value = node.serverId ?? node.name;
+                        const checked = selectedMonitorNodes.includes(value);
                         return (
                           <button
-                            key={`${node.sourceId}-${node.name}`}
+                            key={`${node.sourceId}-${value}`}
                             type="button"
-                            onClick={() => toggleMonitorNode(node.name)}
+                            onClick={() => toggleMonitorNode(value)}
                             aria-pressed={checked}
                             className={cn(
                               "flex w-full items-center gap-2 rounded-xl border px-4 py-2.5 text-left text-sm transition-[border-color,background-color,color] duration-200",

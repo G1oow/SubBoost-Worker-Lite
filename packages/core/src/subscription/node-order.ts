@@ -1,4 +1,6 @@
 import { isRenameKey, nodeRenameKey } from "../node-rename-key";
+import { MONITOR_SERVER_ID_KEY } from "./monitor-traffic-nodes";
+import { getNodeOriginName } from "./node-source-state";
 import { isSubscriptionInfoNodeName } from "./info-node-name";
 import type { ParsedNode } from "../types/node";
 
@@ -22,25 +24,43 @@ export const MAX_NODE_ORDER_ENTRIES = 5000;
 /** 条目里名称与指纹的分隔符：NUL 既不会出现在节点名里，也不在十六进制指纹里 */
 export const NODE_ORDER_ENTRY_SEPARATOR = "\u0000";
 
-/** 条目校验：纯指纹，或「名称 + NUL + 指纹」 */
+/** 监控节点的条目前缀：后面接上游服务器 id，与展示名/流量数字无关 */
+export const MONITOR_ENTRY_PREFIX = "monitor:";
+
+/** 条目校验：纯指纹、「名称 + NUL + 指纹」，或 `monitor:<服务器 id>` */
 export function isNodeOrderEntry(value: unknown): value is string {
   if (typeof value !== "string") return false;
+  if (value.startsWith(MONITOR_ENTRY_PREFIX)) {
+    const id = value.slice(MONITOR_ENTRY_PREFIX.length).trim();
+    return id.length > 0 && id.length <= 128;
+  }
   const separator = value.indexOf(NODE_ORDER_ENTRY_SEPARATOR);
   if (separator < 0) return isRenameKey(value);
   const name = value.slice(0, separator).trim();
   return name.length > 0 && isRenameKey(value.slice(separator + 1));
 }
 
+/** 监控源节点携带的上游服务器 id；普通节点返回空串 */
+export function monitorServerIdOf(node: ParsedNode): string {
+  const raw = (node as unknown as Record<string, unknown>)[MONITOR_SERVER_ID_KEY];
+  return typeof raw === "string" ? raw.trim() : "";
+}
+
 /**
- * 节点在顺序表里的条目。
+ * 节点在顺序表里的条目（也是改名表的键）。
  *
- * 信息节点必须把名称算进去：否则同一监控源的多台服务器在顺序表里是同一个条目，
- * 画布逐卡排序保存后会被折叠成一条，重新加载就整组回到源顺序 —— 用户看到的
- * 「监控节点在画布上排不动」就是它。与排序阶段的判重同一套口径。
+ * 监控节点优先用上游服务器 id：节点名里带流量数字，源每次刷新都会变
+ * （`69.9G` → `70.1G`），拿名字当身份会让改名与排序在刷新后全部失配。
+ * 没有服务器 id 时退回「原名 + 指纹」——旧快照与手工构造的节点仍能逐台区分。
+ *
+ * 名称取「源里的原名」（`_originName`）而不是当前显示名：改名不改变身份，
+ * 否则改完名排序条目与改名表键立刻失配，排序丢失、第二次改名变成新增一条。
  */
 export function nodeOrderEntry(node: ParsedNode): string {
+  const serverId = monitorServerIdOf(node);
+  if (serverId) return `${MONITOR_ENTRY_PREFIX}${serverId}`;
   const key = nodeRenameKey(node);
-  const name = typeof node.name === "string" ? node.name.trim() : "";
+  const name = getNodeOriginName(node).trim();
   return isSubscriptionInfoNodeName(name) ? `${name}${NODE_ORDER_ENTRY_SEPARATOR}${key}` : key;
 }
 
@@ -99,6 +119,9 @@ export function applyNodeOrder<T extends ParsedNode>(nodes: T[], order: string[]
     // 先按精确条目命中单卡，再回退成「这个指纹下的整组」
     pushGroup(byEntry.get(entry));
     pushGroup(byKey.get(entry));
+    // 旧格式「名称 + NUL + 指纹」：取指纹再回退一次，升级后已保存的顺序不会整段丢失
+    const separator = entry.lastIndexOf(NODE_ORDER_ENTRY_SEPARATOR);
+    if (separator > 0) pushGroup(byKey.get(entry.slice(separator + 1)));
   }
   if (head.length === 0) return nodes;
 

@@ -20,6 +20,17 @@ export type NodeRenameEditorProps = {
   className?: string;
 };
 
+/**
+ * 改名表的键。
+ *
+ * 监控信息节点的内容指纹完全相同，用 `key` 改名会把整源所有服务器改成同一个名字；
+ * 后端按 `nodeOrderEntry`（普通节点 = 指纹，信息节点 = 原名 + 指纹）存改名，
+ * 这里必须用同一个键，否则保存后一条都对不上。
+ */
+function renameKeyOf(node: NodeSummary): string {
+  return node.renameKey ?? node.key;
+}
+
 function matchesQuery(node: NodeSummary, query: string): boolean {
   if (!query) return true;
   const haystack = `${node.name} ${node.originName} ${node.type} ${node.server ?? ""}`.toLowerCase();
@@ -46,15 +57,16 @@ export function NodeRenameEditor({
     [nodes, normalizedQuery]
   );
   const renamedCount = React.useMemo(
-    () => nodes.filter((node) => Boolean(renames[node.key])).length,
+    () => nodes.filter((node) => Boolean(renames[renameKeyOf(node)])).length,
     [nodes, renames]
   );
 
   const setName = (node: NodeSummary, rawValue: string) => {
     const value = rawValue.trim();
+    const key = renameKeyOf(node);
     const next: NodeRenames = { ...renames };
-    if (!value || value === node.originName.trim()) delete next[node.key];
-    else next[node.key] = value;
+    if (!value || value === node.originName.trim()) delete next[key];
+    else next[key] = value;
     onChange(next);
   };
 
@@ -103,14 +115,15 @@ export function NodeRenameEditor({
           mode="popLayout"
         >
           {visible.map((node) => {
-            const renamed = Boolean(renames[node.key]);
+            const renameKey = renameKeyOf(node);
+            const renamed = Boolean(renames[renameKey]);
             // 服务端的 renamed 也包含规则改名：规则命中的节点同样要显示「原名」，
             // 否则用户在列表里只看到一个空输入框，不知道当前生效的是什么名字。
             const showsOrigin = node.renamed || renamed;
             return (
               <MotionItem
-                key={node.key}
-                itemKey={node.key}
+                key={renameKey}
+                itemKey={renameKey}
                 /* 入场只淡入（不位移），滚动容器内也不会撑出滚动条 */
                 className={cn(
                   "flex items-center gap-2 rounded-xl border px-2.5 py-2 transition-colors",
@@ -132,7 +145,7 @@ export function NodeRenameEditor({
                     ) : null}
                   </div>
                   <Input
-                    value={renames[node.key] ?? ""}
+                    value={renames[renameKey] ?? ""}
                     onChange={(event) => setName(node, event.target.value)}
                     placeholder={
                       node.renameSource === "template" && !renamed ? node.name : "填入新名称"

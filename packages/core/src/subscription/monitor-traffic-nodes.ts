@@ -1,4 +1,4 @@
-import type { DirectNode, ParsedNode } from "../types/node";
+import type { ParsedNode } from "../types/node";
 
 /**
  * 「服务器监控」源（`kind: "monitor"`）的流量节点生成。
@@ -16,6 +16,15 @@ export const MAX_MONITOR_NODES = 50;
 
 /** 与 worker 的 `MAX_NODE_NAME_LENGTH` 对齐；core 不依赖 worker 的类型定义 */
 const MAX_MONITOR_NODE_NAME_LENGTH = 120;
+
+/**
+ * 服务器 id 的内部字段。
+ *
+ * 节点名里带流量数字，源每次刷新都会变（`69.9G` → `70.1G`），拿名字当身份会让
+ * 改名表、排序条目、订阅白名单全部失配。服务器 id 在上游稳定，用它做身份；
+ * `_` 前缀会被 YAML 序列化与 mihomo 清洗过滤掉，不会写进订阅。
+ */
+export const MONITOR_SERVER_ID_KEY = "_monitorServerId";
 
 /**
  * 名称与流量之间的分隔符。
@@ -287,7 +296,12 @@ export function buildMonitorTrafficNodes(
     if (seenNames.has(name)) continue;
     seenNames.add(name);
 
-    const node: DirectNode = { name, type: "direct" };
+    const serverId = typeof server.id === "string" ? server.id.trim() : "";
+    const node = {
+      name,
+      type: "direct",
+      ...(serverId ? { [MONITOR_SERVER_ID_KEY]: serverId } : {}),
+    } as unknown as ParsedNode;
     nodes.push(node);
   }
 

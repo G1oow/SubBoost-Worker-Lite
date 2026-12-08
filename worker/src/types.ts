@@ -301,8 +301,13 @@ export type UpdateCheckRecord = {
 export type NodeRenames = Record<string, string>;
 
 export type NodeSummary = {
-  // 稳定的节点标识（内容指纹哈希），供前端回写重命名映射
+  // 稳定的节点标识（内容指纹哈希），供链式代理等按内容匹配的逻辑使用
   key: string;
+  /**
+   * 改名表的键（`nodeOrderEntry`）：普通节点等于 `key`，监控信息节点是「原名 + 指纹」。
+   * 信息节点指纹完全相同，只有用这个键才能逐台命名；前端改名编辑器回写时必须用它。
+   */
+  renameKey: string;
   // 最终展示名（已应用重命名）
   name: string;
   // 解析出来的原始名称（未应用重命名）

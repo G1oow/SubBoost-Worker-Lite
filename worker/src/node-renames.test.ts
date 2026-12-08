@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ParsedNode } from "@subboost/core/types/node";
+import { nodeOrderEntry, NODE_ORDER_ENTRY_SEPARATOR } from "@subboost/core/subscription/node-order";
 import {
   applyNodeRenames,
   collectNodeSummaries,
@@ -132,6 +133,53 @@ describe("sanitizeNodeRenames", () => {
       input[index.toString(16).padStart(16, "0")] = `node-${index}`;
     }
     expect(Object.keys(sanitizeNodeRenames(input) ?? {})).toHaveLength(MAX_NODE_RENAMES);
+  });
+});
+
+describe("监控信息节点的逐台改名", () => {
+  const info = (name: string) => ({ name, type: "direct" }) as unknown as ParsedNode;
+
+  it("为每台服务器生成独立的改名键", () => {
+    const sg = info("🇸🇬 SG 演示 01 ｜ 67.7G/250G");
+    const hk = info("🇭🇰 HK 演示 02 ｜ 9.4G/1T");
+    expect(nodeOrderEntry(sg)).not.toBe(nodeOrderEntry(hk));
+
+    const renames = { [nodeOrderEntry(sg)]: "🇸🇬 新加坡 01 ｜ 67.7G/250G" };
+    expect(applyNodeRenames(sg, renames).name).toBe("🇸🇬 新加坡 01 ｜ 67.7G/250G");
+    // 同一指纹的另一台服务器不受影响
+    expect(applyNodeRenames(hk, renames)).toBe(hk);
+  });
+
+  it("改名后键保持不变，第二次改名是覆盖而不是新增", () => {
+    const node = info("🇸🇬 SG 演示 01 ｜ 67.7G/250G");
+    const first = applyNodeRenames(node, {
+      [nodeOrderEntry(node)]: "🇸🇬 新加坡 01 ｜ 67.7G/250G",
+    });
+    expect(nodeOrderEntry(first)).toBe(nodeOrderEntry(node));
+
+    const second = applyNodeRenames(first, {
+      [nodeOrderEntry(first)]: "🇸🇬 新加坡一号 ｜ 67.7G/250G",
+    });
+    expect(second.name).toBe("🇸🇬 新加坡一号 ｜ 67.7G/250G");
+  });
+
+  it("节点摘要带出逐台的改名键", () => {
+    const nodes = [info("🇸🇬 SG 演示 01 ｜ 67.7G/250G"), info("🇭🇰 HK 演示 02 ｜ 9.4G/1T")];
+    expect(collectNodeSummaries(nodes).map((item) => item.renameKey)).toEqual([
+      nodeOrderEntry(nodes[0]),
+      nodeOrderEntry(nodes[1]),
+    ]);
+  });
+
+  it("保存校验保留逐台键", () => {
+    const key = nodeOrderEntry(info("🇸🇬 SG 演示 01 ｜ 67.7G/250G"));
+    expect(sanitizeNodeRenames({ [key]: "新加坡 01" })).toEqual({ [key]: "新加坡 01" });
+  });
+
+  it("falls back to the legacy name+key entry so upgrades keep the old rename", () => {
+    const node = info("🇸🇬 SG 演示 01 ｜ 67.7G/250G");
+    const legacy = `${node.name}${NODE_ORDER_ENTRY_SEPARATOR}${nodeRenameKey(node)}`;
+    expect(applyNodeRenames(node, { [legacy]: "旧键改名" }).name).toBe("旧键改名");
   });
 });
 

@@ -39,3 +39,15 @@ export function isSubscriptionInfoNodeName(name: string): boolean {
     hasMonitorTrafficTail(trimmed)
   );
 }
+
+/**
+ * 名称主体：去掉 `｜ 已用/总量` 尾巴。
+ *
+ * 监控节点名里的流量数字每次刷新都会变，旧数据（订阅白名单、旧改名键）按完整名
+ * 存下来后就会失配。比较时取主体，`69.9G` 与 `70.1G` 视为同一台服务器。
+ */
+export function monitorNameCore(name: string): string {
+  const trimmed = name.trim();
+  const index = trimmed.indexOf("｜");
+  return (index >= 0 ? trimmed.slice(0, index) : trimmed).trim();
+}

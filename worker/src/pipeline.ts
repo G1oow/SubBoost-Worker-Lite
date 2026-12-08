@@ -6,7 +6,12 @@ import {
   type ProxyChainStatus,
   type ResolvedProxyChain,
 } from "@subboost/core/subscription/chain-nodes";
-import { applyNodeOrder, normalizeNodeOrder } from "@subboost/core/subscription/node-order";
+import {
+  applyNodeOrder,
+  monitorServerIdOf,
+  nodeOrderEntry,
+  normalizeNodeOrder,
+} from "@subboost/core/subscription/node-order";
 import { getNodeSourceIds, SOURCE_IDS_KEY, withNodeSourceId } from "@subboost/core/subscription/node-source-state";
 import { buildBase64Subscription } from "@subboost/core/subscription/share-links";
 import { buildV2rayNInnerSubscription } from "@subboost/core/subscription/v2rayn-inner";
@@ -15,8 +20,10 @@ import type { ProxyChain } from "@subboost/core/types/config";
 import type { ParsedNode } from "@subboost/core/types/node";
 import { sha256Hex } from "./crypto";
 import { refreshSource, sanitizeErrorMessage, type RefreshSourceResult } from "./sources";
-import { nodeRenameKey } from "@subboost/core/node-rename-key";
-import { isSubscriptionInfoNodeName } from "@subboost/core/subscription/info-node-name";
+import {
+  isSubscriptionInfoNodeName,
+  monitorNameCore,
+} from "@subboost/core/subscription/info-node-name";
 import { createEmptySubscriptionNode } from "@subboost/core/subscription/empty-subscription-node";
 import { resolveNodeNames, toCanvasNodeSummary } from "./node-renames";
 import type { fetchText } from "./safe-fetch";
@@ -254,6 +261,8 @@ function mergeSnapshotNodes(
   const monitorWanted = new Set(
     (options.monitorNodeIds ?? []).filter((id): id is string => typeof id === "string" && id.length > 0)
   );
+  // 旧白名单存的是完整展示名（含流量数字），刷新后失配；按名称主体兜底
+  const monitorWantedCores = new Set([...monitorWanted].map(monitorNameCore));
   const seen = new Map<string, ParsedNode>();
   const nodes: ParsedNode[] = [];
   for (let index = 0; index < snapshots.length; index += 1) {
@@ -279,7 +288,7 @@ function mergeSnapshotNodes(
       }
       // 先记源再改名：`_originName` 记的是源里的原始名，展示名随改名走
       const withSource = withNodeSourceId(node, targets[index].id);
-      const display = resolved.get(nodeRenameKey(node));
+      const display = resolved.get(nodeOrderEntry(node));
       const merged = display
         ? ({ ...(withSource as unknown as Record<string, unknown>), name: display.name } as unknown as ParsedNode)
         : withSource;
@@ -291,7 +300,13 @@ function mergeSnapshotNodes(
       seen.set(key, merged);
       if (isMonitor && monitorWanted.size > 0) {
         const displayName = typeof merged.name === "string" ? merged.name : "";
-        if (!monitorWanted.has(displayName)) continue;
+        // 白名单里可能是展示名（旧数据）、名称主体或服务器 id（改名/刷新都不受影响）
+        const serverId = monitorServerIdOf(merged);
+        const matched =
+          monitorWanted.has(displayName) ||
+          (serverId !== "" && monitorWanted.has(serverId)) ||
+          monitorWantedCores.has(monitorNameCore(displayName));
+        if (!matched) continue;
       }
       nodes.push(merged);
     }

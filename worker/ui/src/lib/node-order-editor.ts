@@ -93,8 +93,14 @@ export function mergeOrderWithCanvas(
     if (!idByKey.has(node.key)) idByKey.set(node.key, node.id);
   }
   /** 条目在画布上对应的卡片 id；null 表示这次没显示 */
-  const canvasAnchor = (entry: string): string | null =>
-    canvasSet.has(entry) ? entry : idByKey.get(entry) ?? null;
+  const canvasAnchor = (entry: string): string | null => {
+    if (canvasSet.has(entry)) return entry;
+    const direct = idByKey.get(entry);
+    if (direct) return direct;
+    // 旧格式「名称 + NUL + 指纹」：取指纹再找一次，避免把旧条目的卡片当成隐藏条目
+    const separator = entry.lastIndexOf(NODE_ORDER_ENTRY_SEPARATOR);
+    return separator > 0 ? idByKey.get(entry.slice(separator + 1)) ?? null : null;
+  };
 
   const seen = new Set<string>();
   const before = new Map<string, string[]>();
@@ -188,8 +194,16 @@ export function autoOrderByRegion(nodes: CanvasNodeSummary[]): string[] {
  * dnd 排序 id / Map 主键，同一监控源的多台服务器只会留下最后一张卡；保存时若再按指纹
  * 折叠，逐卡拖动的位置会全部丢失，重新加载就整组回到源顺序。
  */
-export function canvasNodeId(node: { name: string; key: string }): string {
-  const name = node.name.trim();
+export function canvasNodeId(node: {
+  name: string;
+  originName?: string;
+  key: string;
+  renameKey?: string;
+}): string {
+  // 后端算好的身份优先：监控节点用它携带的服务器 id，刷新流量或改名都不变
+  if (node.renameKey) return node.renameKey;
+  // 用源里的原名而不是当前显示名：改名不改变卡片身份（与 core 的 nodeOrderEntry 同口径）
+  const name = (node.originName ?? node.name).trim();
   return isSubscriptionInfoNodeName(name)
     ? `${name}${NODE_ORDER_ENTRY_SEPARATOR}${node.key}`
     : node.key;
@@ -235,13 +249,17 @@ export function rebuildCanvasOrder(
     seen.add(id);
     out.push(id);
   };
-  // 新条目精确指向一张卡；旧格式（只有指纹）命中时整组按加载顺序落在该位置
+  // 新条目精确指向一张卡；旧格式（只有指纹 / 「名称 + 指纹」）命中时整组按加载顺序落在该位置
   for (const entry of savedOrder) {
     if (byId.has(entry)) {
       push(entry);
       continue;
     }
     for (const id of idsByKey.get(entry) ?? []) push(id);
+    const separator = entry.lastIndexOf(NODE_ORDER_ENTRY_SEPARATOR);
+    if (separator > 0) {
+      for (const id of idsByKey.get(entry.slice(separator + 1)) ?? []) push(id);
+    }
   }
   for (const id of current) {
     if (byId.has(id)) push(id);

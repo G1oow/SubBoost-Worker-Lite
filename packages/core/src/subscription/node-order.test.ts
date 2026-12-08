@@ -64,6 +64,34 @@ describe("nodeOrderEntry", () => {
       `🇸🇬 SG 演示 ｜ 67.7G/250G${NODE_ORDER_ENTRY_SEPARATOR}${nodeRenameKey(info)}`
     );
   });
+
+  it("keeps the entry stable after a rename by using the origin name", () => {
+    const renamed = {
+      name: "🇸🇬 新加坡 01 ｜ 67.7G/250G",
+      type: "direct",
+      _originName: "🇸🇬 SG 演示 ｜ 67.7G/250G",
+    } as unknown as ParsedNode;
+    expect(nodeOrderEntry(renamed)).toBe(
+      `🇸🇬 SG 演示 ｜ 67.7G/250G${NODE_ORDER_ENTRY_SEPARATOR}${nodeRenameKey(renamed)}`
+    );
+  });
+
+  it("prefers the monitor server id, which survives traffic refreshes", () => {
+    const first = {
+      name: "🇸🇬 SG 演示 ｜ 67.7G/250G",
+      type: "direct",
+      _monitorServerId: "srv-1",
+    } as unknown as ParsedNode;
+    const refreshed = {
+      name: "🇸🇬 SG 演示 ｜ 70.1G/250G",
+      type: "direct",
+      _monitorServerId: "srv-1",
+    } as unknown as ParsedNode;
+    expect(nodeOrderEntry(first)).toBe("monitor:srv-1");
+    expect(nodeOrderEntry(refreshed)).toBe(nodeOrderEntry(first));
+    expect(isNodeOrderEntry("monitor:srv-1")).toBe(true);
+    expect(isNodeOrderEntry("monitor:")).toBe(false);
+  });
 });
 
 describe("applyNodeOrder", () => {
@@ -115,13 +143,24 @@ describe("applyNodeOrder", () => {
   });
 
   it("sorts information nodes one card at a time", () => {
-    // 画布逐卡拖动的结果：同样指纹的三台服务器可以任意换位，不再整组绑在一起
+    // 画布逐卡拖动的结果：带服务器 id 的三台服务器可以任意换位，不再整组绑在一起
+    const info = (name: string, id: string) =>
+      ({ name, type: "direct", _monitorServerId: id }) as unknown as ParsedNode;
+    const sg = info("🇸🇬 SG 演示 01 ｜ 67.7G/250G", "sg");
+    const hk = info("🇭🇰 HK 演示 02 ｜ 9.4G/1T", "hk");
+    const us = info("🇺🇸 US 演示 03 ｜ 1.5G/500G", "us");
+    const next = applyNodeOrder([a, sg, hk, us, b], [nodeOrderEntry(us), nodeOrderEntry(sg)]);
+    expect(next.map((item) => item.name)).toEqual([us.name, sg.name, "A", hk.name, "B"]);
+  });
+
+  it("falls back to the fingerprint for legacy name+key entries", () => {
+    // 1.12.9~1.12.10 存的是「名称 + NUL + 指纹」：升级后不能整段失效
     const info = (name: string) => ({ name, type: "direct" }) as ParsedNode;
     const sg = info("🇸🇬 SG 演示 01 ｜ 67.7G/250G");
     const hk = info("🇭🇰 HK 演示 02 ｜ 9.4G/1T");
-    const us = info("🇺🇸 US 演示 03 ｜ 1.5G/500G");
-    const next = applyNodeOrder([a, sg, hk, us, b], [nodeOrderEntry(us), nodeOrderEntry(sg)]);
-    expect(next.map((item) => item.name)).toEqual([us.name, sg.name, "A", hk.name, "B"]);
+    const legacy = `旧名字${NODE_ORDER_ENTRY_SEPARATOR}${nodeRenameKey(sg)}`;
+    const next = applyNodeOrder([a, sg, hk, b], [legacy]);
+    expect(next.map((item) => item.name)).toEqual([sg.name, hk.name, "A", "B"]);
   });
 
   it("keeps information nodes the order table does not mention", () => {
