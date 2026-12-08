@@ -653,7 +653,7 @@ export function SourcesPanel({
                     <>
                       {/* 与「绑定源」列表同一种勾选卡片：方形勾选框 + 整行可点 + 高亮态，
                           裸 checkbox 与项目其它表单控件不是一套视觉 */}
-                      <ul className="max-h-56 space-y-1.5 overflow-y-auto">
+                      <ul className="stable-scrollbar max-h-56 space-y-1.5 overflow-y-auto">
                         {monitorPreview.servers.map((server) => {
                           const checked = parseServerIdsInput(draft.monitorServerIds).includes(
                             server.id

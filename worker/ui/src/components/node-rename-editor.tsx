@@ -97,7 +97,7 @@ export function NodeRenameEditor({
       ) : (
         <MotionList
           as="ul"
-          className={cn("space-y-1.5 overflow-y-auto pr-1", maxHeightClassName)}
+          className={cn("stable-scrollbar space-y-1.5 overflow-y-auto pr-1", maxHeightClassName)}
           animateOnMount
           /* 搜索过滤会一次移除多条，popLayout 让剩余项立即补位，不会留下空档 */
           mode="popLayout"
