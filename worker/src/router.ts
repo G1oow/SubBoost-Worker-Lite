@@ -41,7 +41,8 @@ import {
   type PipelineDeps,
 } from "./pipeline";
 import { buildDashboardStats } from "./dashboard";
-import { collectNodeSummaries, countRenamedNodes, sanitizeNodeRenames } from "./node-renames";
+import { collectNodeSummaries, countRenamedNodes, resolveNodeNames, sanitizeNodeRenames } from "./node-renames";
+import { nodeRenameKey } from "@subboost/core/node-rename-key";
 import { validateNodeNameTemplate } from "@subboost/core/node-name-template";
 import {
   computeTrafficUsageBytes,
@@ -60,6 +61,7 @@ import { REPOSITORY_RELEASES_URL } from "@subboost/server-core/repository";
 import { checkForUpdate } from "./update-check";
 import {
   MAX_MANUAL_TEXT_BYTES,
+  MAX_MONITOR_NODE_IDS,
   MAX_MONITOR_SERVER_IDS,
   MAX_MONITOR_APP_PASSWORD_LENGTH,
   MAX_TOTAL_MANUAL_TEXT_BYTES,
@@ -70,6 +72,7 @@ import {
   MAX_USER_AGENT_LENGTH,
   SHORT_CODE_PATTERN,
   STATUS_STALE_AFTER_MS,
+  resolveSourceMode,
   type SnapshotRecord,
   type SourceInput,
   type StoredSubscription,
@@ -144,6 +147,31 @@ async function validateChainIds(store: Store, input: unknown): Promise<string[]>
 }
 
 /**
+ * 校验订阅级监控节点白名单。
+ *
+ * 存的是节点展示名（用户在订阅里勾选时看到的就是它），不是上游服务器 id：
+ * 源可能被改过白名单，用 id 会在改名后全部失效。上限与单源节点上限对齐，
+ * 避免有人把整份订阅的节点名都塞进来。
+ */
+function validateMonitorNodeIds(input: unknown): string[] {
+  if (input === undefined) return [];
+  if (!Array.isArray(input)) {
+    throw new ApiError(400, "VALIDATION_ERROR", "monitorNodeIds 必须是数组");
+  }
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const item of input) {
+    if (typeof item !== "string") continue;
+    const name = item.trim();
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    ids.push(name);
+    if (ids.length >= MAX_MONITOR_NODE_IDS) break;
+  }
+  return ids;
+}
+
+/**
  * 源绑定方式。缺省值由调用方给：创建时按「空 sourceIds = 全部启用源」推断，
  * 修改时沿用订阅当前模式（老客户端不传该字段）。
  */
@@ -151,6 +179,22 @@ function parseSourceMode(value: unknown, fallback: SubscriptionSourceMode): Subs
   if (value === undefined) return fallback;
   if (value === "all" || value === "explicit") return value;
   throw new ApiError(400, "VALIDATION_ERROR", "sourceMode 必须是 all 或 explicit");
+}
+
+/**
+ * 一条订阅实际会用到的监控源：与生成管线同一套「全部启用源 / 只取点名源」规则，
+ * 但只留 `kind === "monitor"`。链引用的源不算在内——链引用的是普通节点。
+ */
+function targetMonitorSources<T extends { id: string; kind: string; enabled: boolean }>(
+  sub: Pick<StoredSubscription, "sourceIds"> & { sourceMode?: SubscriptionSourceMode },
+  sources: T[]
+): T[] {
+  const enabled = sources.filter((source) => source.kind === "monitor" && source.enabled);
+  if (resolveSourceMode(sub) === "all") return enabled;
+  const byId = new Map(enabled.map((source) => [source.id, source]));
+  return sub.sourceIds
+    .map((id) => byId.get(id))
+    .filter((source): source is T => Boolean(source));
 }
 
 async function validateSources(input: unknown): Promise<SourceInput[]> {
@@ -634,6 +678,46 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
     });
   }
   // 某个源当前的节点列表（含已应用的重命名），用于节点改名与仪表板
+  /*
+   * 某条订阅可勾选的监控信息节点。
+   *
+   * 只读快照、不抓上游：这个列表用于「订阅里勾选要哪几台」，而节点集合来自源最近
+   * 一次刷新，勾选时再打上游会让打开表单就产生一次外部请求。源还没快照时返回空数组，
+   * 前端提示先刷新源。
+   */
+  const monitorNodesMatch = /^\/api\/subscriptions\/([^/]+)\/monitor-nodes$/.exec(path);
+  if (monitorNodesMatch && method === "GET") {
+    const subscriptionId = decodeURIComponent(monitorNodesMatch[1]);
+    const stored = (await store.listStoredSubscriptions()).find((item) => item.id === subscriptionId);
+    if (!stored) throw new ApiError(404, "NOT_FOUND", "订阅不存在");
+
+    const sources = await store.listSources();
+    const monitorSources = targetMonitorSources(stored, sources);
+    const snapshots = await store.getSnapshots(monitorSources.map((source) => source.id));
+
+    const nodes: Array<{ sourceId: string; sourceName: string; name: string }> = [];
+    const seen = new Set<string>();
+    for (let index = 0; index < monitorSources.length; index += 1) {
+      const source = monitorSources[index];
+      const snapshot = snapshots[index];
+      if (!snapshot) continue;
+      const resolved = resolveNodeNames(
+        snapshot.nodes,
+        source.nodeRenames,
+        source.nodeNameTemplate,
+        source.name
+      );
+      for (const node of snapshot.nodes) {
+        const name = resolved.get(nodeRenameKey(node))?.name ?? node.name;
+        if (typeof name !== "string" || !name || seen.has(name)) continue;
+        seen.add(name);
+        nodes.push({ sourceId: source.id, sourceName: source.name, name });
+      }
+    }
+
+    return json({ nodes, selected: stored.monitorNodeIds ?? [] });
+  }
+
   const sourceNodesMatch = /^\/api\/sources\/([^/]+)\/nodes$/.exec(path);
   if (sourceNodesMatch && method === "GET") {
     const sourceId = decodeURIComponent(sourceNodesMatch[1]);
@@ -739,13 +823,20 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
       : [];
     const sourceMode = parseSourceMode(body.sourceMode, sourceIds.length === 0 ? "all" : "explicit");
     const chainIds = await validateChainIds(store, body.chainIds);
+    const monitorNodeIds = validateMonitorNodeIds(body.monitorNodeIds);
 
     const existing = await store.listStoredSubscriptions();
     if (existing.length >= MAX_SUBSCRIPTIONS) {
       throw new ApiError(400, "VALIDATION_ERROR", `最多允许 ${MAX_SUBSCRIPTIONS} 条订阅`);
     }
 
-    const { dto, token } = await store.createSubscription({ name, sourceIds, sourceMode, chainIds });
+    const { dto, token } = await store.createSubscription({
+      name,
+      sourceIds,
+      sourceMode,
+      chainIds,
+      monitorNodeIds,
+    });
     // 用本次创建的 token 组装链接，避免多订阅时误取列表首项
     return json({ subscription: { ...dto, link: `${url.origin}/sub/${token}` } }, 201);
   }
@@ -794,6 +885,7 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
       sourceIds?: string[];
       sourceMode?: SubscriptionSourceMode;
       chainIds?: string[];
+      monitorNodeIds?: string[];
     } = {};
 
     if (body.sourceMode !== undefined) {
@@ -831,6 +923,10 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
 
     if (body.chainIds !== undefined) {
       patch.chainIds = await validateChainIds(store, body.chainIds);
+    }
+
+    if (body.monitorNodeIds !== undefined) {
+      patch.monitorNodeIds = validateMonitorNodeIds(body.monitorNodeIds);
     }
 
     const subscription = await store.updateSubscription(id, patch, url.origin);

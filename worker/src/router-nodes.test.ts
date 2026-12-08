@@ -495,6 +495,73 @@ describe("PATCH /api/subscriptions/:id", () => {
     expect(body.error).toContain("链可能已被删除");
   });
 
+  it("saves monitor node ids and rejects a non-array", async () => {
+    const h = createHarness();
+    const created = await createSubscription(h);
+
+    const saved = await route(
+      apiRequest(`/api/subscriptions/${created.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ monitorNodeIds: ["香港 01 ｜ 100G/1T", "香港 01 ｜ 100G/1T", " "] }),
+      }),
+      h.env,
+      h.deps
+    );
+    expect(saved.status).toBe(200);
+    const savedBody = (await saved.json()) as { subscription: { monitorNodeIds: string[] } };
+    // 去重、去空白后落库
+    expect(savedBody.subscription.monitorNodeIds).toEqual(["香港 01 ｜ 100G/1T"]);
+
+    const rejected = await route(
+      apiRequest(`/api/subscriptions/${created.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ monitorNodeIds: "not-an-array" }),
+      }),
+      h.env,
+      h.deps
+    );
+    expect(rejected.status).toBe(400);
+  });
+
+  it("lists monitor nodes for a subscription from existing snapshots", async () => {
+    const h = createHarness();
+    const [source] = await h.store.saveSources([
+      {
+        name: "监控",
+        kind: "monitor",
+        monitorConfig: { baseUrl: "https://monitor.example.com" },
+      },
+    ]);
+    await h.store.putSnapshot({
+      sourceId: source.id,
+      nodes: [
+        { name: "香港 01 ｜ 100G/1T", type: "direct" },
+        { name: "日本 01 ｜ 50G/500G", type: "direct" },
+      ],
+      nodeCount: 2,
+      fetchedAt: new Date().toISOString(),
+      parseErrors: [],
+    });
+    const created = await createSubscription(h, [source.id]);
+
+    const response = await route(
+      apiRequest(`/api/subscriptions/${created.id}/monitor-nodes`),
+      h.env,
+      h.deps
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      nodes: Array<{ sourceId: string; sourceName: string; name: string }>;
+      selected: string[];
+    };
+    expect(body.nodes.map((node) => node.name)).toEqual([
+      "香港 01 ｜ 100G/1T",
+      "日本 01 ｜ 50G/500G",
+    ]);
+    expect(body.nodes[0]?.sourceName).toBe("监控");
+    expect(body.selected).toEqual([]);
+  });
+
   it("creates a subscription with chain ids and rejects a non-array", async () => {
     const h = createHarness();
     await h.store.putConfig({
