@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfirmDialogHost } from "@subboost/ui/components/ui/confirm-dialog";
 import type { CanvasNodeSummary, SubscriptionDto, SubscriptionNodesResponse } from "../lib/types";
-import { AUTO_FILL_STORAGE_KEY } from "../lib/node-order-editor";
+import { AUTO_FILL_STORAGE_KEY, canvasNodeId } from "../lib/node-order-editor";
 import { ConfigNodesSection } from "./config-nodes-section";
 
 /**
@@ -240,27 +240,37 @@ describe("节点排序画布", () => {
     expect(within(item).getByRole("button", { name: /香港 01/ }).getAttribute("aria-disabled")).toBe("false");
   });
 
-  it("同一指纹的多台监控服务器在画布上是三张卡，排序只写回一个指纹", async () => {
+  it("同一指纹的多台监控服务器在画布上是三张卡，排序逐卡写回", async () => {
     // 监控信息节点的节点体都是 {type:"direct"}，一台服务器一个节点、指纹完全相同：
     // 画布若拿 key 当唯一标识，三台只会剩一张卡（生产环境就是这个现象）
+    const sgName = "🇸🇬 SG 三网优化 ｜ 69.9G/250G";
+    const hkName = "🇭🇰 HK Hkcloudx ｜ 9.4G/1T";
+    const usName = "🇺🇸 US 旧金山 ｜ 1.5G/500G";
     const monitorNodes: CanvasNodeSummary[] = [
-      { ...canvasNode(INFO_KEY, "🇸🇬 SG 三网优化 ｜ 69.9G/250G", "m1", "监控源"), infoNode: true },
-      { ...canvasNode(INFO_KEY, "🇭🇰 HK Hkcloudx ｜ 9.4G/1T", "m1", "监控源"), infoNode: true },
-      { ...canvasNode(INFO_KEY, "🇺🇸 US 旧金山 ｜ 1.5G/500G", "m1", "监控源"), infoNode: true },
+      { ...canvasNode(INFO_KEY, sgName, "m1", "监控源"), infoNode: true },
+      { ...canvasNode(INFO_KEY, hkName, "m1", "监控源"), infoNode: true },
+      { ...canvasNode(INFO_KEY, usName, "m1", "监控源"), infoNode: true },
     ];
     const onChange = vi.fn();
     renderSection({ load: async (id: string) => response(id, monitorNodes), onChange });
 
-    await screen.findByText("🇸🇬 SG 三网优化 ｜ 69.9G/250G");
-    expect(screen.getByText("🇭🇰 HK Hkcloudx ｜ 9.4G/1T")).toBeTruthy();
-    expect(screen.getByText("🇺🇸 US 旧金山 ｜ 1.5G/500G")).toBeTruthy();
+    await screen.findByText(sgName);
+    expect(screen.getByText(hkName)).toBeTruthy();
+    expect(screen.getByText(usName)).toBeTruthy();
     expect(screen.getAllByRole("listitem")).toHaveLength(3);
     expect(screen.getByText("已加载 3 个节点")).toBeTruthy();
 
-    // 顺序表只有指纹这一级：三张卡折叠成一个条目
+    // 逐卡写回：三台服务器是三个条目，按地区排序后美国→香港→新加坡。
+    // 若再折叠成一个指纹，重载会整组回到源顺序，拖动等于没保存。
     fireEvent.click(screen.getByRole("button", { name: "按地区排序" }));
     expect(onChange).toHaveBeenCalledTimes(1);
-    expect(onChange.mock.calls[0][0]).toMatchObject({ nodeOrder: [INFO_KEY] });
+    expect(onChange.mock.calls[0][0]).toMatchObject({
+      nodeOrder: [
+        canvasNodeId({ name: usName, key: INFO_KEY }),
+        canvasNodeId({ name: hkName, key: INFO_KEY }),
+        canvasNodeId({ name: sgName, key: INFO_KEY }),
+      ],
+    });
   });
 
   it("没有订阅时给出空状态而不是空白画布", () => {

@@ -203,10 +203,9 @@ export type SourceNodesResponse = {
 /**
  * 「节点排序」画布上的一张卡片。
  *
- * `key` 是内容指纹（与改名表、链引用同一套），画布顺序就是按它落库的 `config.nodeOrder`。
- * 它**不是唯一标识**：监控信息节点的节点体都是 `{type:"direct"}`，一台服务器一条、
- * 指纹完全相同。画布内部排序用 `canvasNodeId`（信息节点把名称算进身份），
- * 写回配置时再折叠成指纹数组。
+ * `key` 是内容指纹（与改名表、链引用同一套），但它**不是唯一标识**：监控信息节点的
+ * 节点体都是 `{type:"direct"}`，一台服务器一条、指纹完全相同。画布与顺序表统一用
+ * `canvasNodeId`（信息节点把名称算进身份），保存时逐卡写进 `config.nodeOrder`。
  */
 export type CanvasNodeSummary = NodeSummary & {
   sourceId?: string;

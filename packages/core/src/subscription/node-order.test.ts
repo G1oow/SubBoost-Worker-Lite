@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { nodeRenameKey } from "../node-rename-key";
 import type { ParsedNode } from "../types/node";
-import { MAX_NODE_ORDER_ENTRIES, applyNodeOrder, normalizeNodeOrder } from "./node-order";
+import { MAX_NODE_ORDER_ENTRIES, applyNodeOrder, normalizeNodeOrder, nodeOrderEntry, isNodeOrderEntry, NODE_ORDER_ENTRY_SEPARATOR } from "./node-order";
 
 function node(name: string, patch: Record<string, unknown> = {}): ParsedNode {
   return {
@@ -36,6 +36,33 @@ describe("normalizeNodeOrder", () => {
       index.toString(16).padStart(16, "0")
     );
     expect(normalizeNodeOrder(many)).toHaveLength(MAX_NODE_ORDER_ENTRIES);
+  });
+
+  it("keeps information-node entries and rejects malformed ones", () => {
+    const sg = `🇸🇬 SG 演示 01 ｜ 67.7G/250G${NODE_ORDER_ENTRY_SEPARATOR}${KEY_A}`;
+    expect(normalizeNodeOrder([sg, sg, `${NODE_ORDER_ENTRY_SEPARATOR}${KEY_A}`, `name${NODE_ORDER_ENTRY_SEPARATOR}bad`, KEY_B]))
+      .toEqual([sg, KEY_B]);
+  });
+});
+
+describe("isNodeOrderEntry", () => {
+  it("accepts rename keys and information-node entries", () => {
+    expect(isNodeOrderEntry(KEY_A)).toBe(true);
+    expect(isNodeOrderEntry(`🇸🇬 SG 演示 ｜ 1G/2G${NODE_ORDER_ENTRY_SEPARATOR}${KEY_A}`)).toBe(true);
+    expect(isNodeOrderEntry(`${NODE_ORDER_ENTRY_SEPARATOR}${KEY_A}`)).toBe(false);
+    expect(isNodeOrderEntry(`name${NODE_ORDER_ENTRY_SEPARATOR}not-a-key`)).toBe(false);
+    expect(isNodeOrderEntry("")).toBe(false);
+    expect(isNodeOrderEntry(42)).toBe(false);
+  });
+});
+
+describe("nodeOrderEntry", () => {
+  it("uses the content key for proxy nodes and name + key for information nodes", () => {
+    expect(nodeOrderEntry(node("香港 01"))).toBe(nodeRenameKey(node("香港 01")));
+    const info = { name: "🇸🇬 SG 演示 ｜ 67.7G/250G", type: "direct" } as ParsedNode;
+    expect(nodeOrderEntry(info)).toBe(
+      `🇸🇬 SG 演示 ｜ 67.7G/250G${NODE_ORDER_ENTRY_SEPARATOR}${nodeRenameKey(info)}`
+    );
   });
 });
 
@@ -85,6 +112,16 @@ describe("applyNodeOrder", () => {
       "🇭🇰 HK 演示 02 ｜ 9.4G/1T",
       "A",
     ]);
+  });
+
+  it("sorts information nodes one card at a time", () => {
+    // 画布逐卡拖动的结果：同样指纹的三台服务器可以任意换位，不再整组绑在一起
+    const info = (name: string) => ({ name, type: "direct" }) as ParsedNode;
+    const sg = info("🇸🇬 SG 演示 01 ｜ 67.7G/250G");
+    const hk = info("🇭🇰 HK 演示 02 ｜ 9.4G/1T");
+    const us = info("🇺🇸 US 演示 03 ｜ 1.5G/500G");
+    const next = applyNodeOrder([a, sg, hk, us, b], [nodeOrderEntry(us), nodeOrderEntry(sg)]);
+    expect(next.map((item) => item.name)).toEqual([us.name, sg.name, "A", hk.name, "B"]);
   });
 
   it("keeps information nodes the order table does not mention", () => {
