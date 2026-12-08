@@ -1410,6 +1410,34 @@ describe("监控源（kind: monitor）", () => {
     ]);
   });
 
+  it("旧白名单存展示名时，套用命名模板改名也不会丢节点", async () => {
+    // 升级前勾选存的是「完整展示名」。模板把主体改掉后展示名不再等于白名单条目，
+    // 只能靠源里的原名兜底匹配，否则订阅会静默少掉这几台。
+    h.deps.fetchText = monitorFetch([
+      { id: "b", name: "日本 01", traffic_limit: "500", net_rx_monthly: 50 * 1024 ** 3 },
+    ]);
+    const [source] = await h.store.saveSources([
+      {
+        name: "监控",
+        kind: "monitor",
+        monitorConfig: { baseUrl: "https://monitor.example.com" },
+        nodeNameTemplate: "{monitorName} 备用",
+      },
+    ]);
+    const { token } = await h.store.createSubscription({
+      name: "s",
+      sourceIds: [source.id],
+      monitorNodeIds: ["日本 01 ｜ 50G/500G"],
+    });
+    const result = await getOrGenerateSubscription(h.deps, token);
+    expect(result.kind).toBe("ok");
+    if (result.kind !== "ok") return;
+
+    expect(proxiesFrom(result.cache.yaml).map((node) => node.name)).toEqual([
+      "日本 01 备用 ｜ 50G/500G",
+    ]);
+  });
+
   it("监控节点白名单为空时输出该源全部监控节点", async () => {
     h.deps.fetchText = monitorFetch([
       { id: "a", name: "香港 01", traffic_limit: "1000", net_rx_monthly: 100 * 1024 ** 3 },

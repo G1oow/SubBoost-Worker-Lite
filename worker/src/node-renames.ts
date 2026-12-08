@@ -1,6 +1,14 @@
 import { isSubscriptionInfoNodeName } from "@subboost/core/subscription/info-node-name";
 import { getNodeOriginName, getNodeSourceIds, ORIGIN_NAME_KEY } from "@subboost/core/subscription/node-source-state";
 import { applyNodeNameTemplate } from "@subboost/core/node-name-template";
+import {
+  MONITOR_LEFT_KEY,
+  MONITOR_PERCENT_KEY,
+  MONITOR_SERVER_NAME_KEY,
+  MONITOR_TOTAL_KEY,
+  MONITOR_TRAFFIC_TAIL_KEY,
+  MONITOR_USED_KEY,
+} from "@subboost/core/subscription/monitor-traffic-nodes";
 import { lookupIpCountry, type IpCountryLookup } from "@subboost/core/geo/ip-country";
 import type { ParsedNode } from "@subboost/core/types/node";
 import {
@@ -21,6 +29,7 @@ import { nodeRenameKey } from "@subboost/core/node-rename-key";
 import {
   NODE_ORDER_ENTRY_SEPARATOR,
   isNodeOrderEntry,
+  monitorServerIdOf,
   nodeOrderEntry,
 } from "@subboost/core/subscription/node-order";
 
@@ -69,6 +78,21 @@ export function applyNodeRenames(node: ParsedNode, renames?: NodeRenames): Parse
 export type ResolvedNodeNames = Map<string, { name: string; source: "manual" | "template" }>;
 
 /**
+ * `{index}` 的编号表：按**源内完整顺序**从 1 编起，键同 `nodeOrderEntry`。
+ *
+ * 不直接用 `applyNodeNameTemplate` 的批内下标：那里拿到的是剔除手动改名后的候选列表，
+ * 用户给某个节点改名就会让后面所有节点的编号整体前移，名字跟着全变。
+ */
+function sourceIndices(nodes: readonly ParsedNode[]): Map<string, number> {
+  const indices = new Map<string, number>();
+  nodes.forEach((node, position) => {
+    const key = nodeOrderEntry(node);
+    if (!indices.has(key)) indices.set(key, position + 1);
+  });
+  return indices;
+}
+
+/**
  * `ipCountry` 默认用仓库内置的离线 IP 库；单测传伪造实现，避免把真实公网 IP 写进用例。
  */
 export function resolveNodeNames(
@@ -107,7 +131,8 @@ export function resolveNodeNames(
     nodeOrderEntry,
     manualNames,
     sourceName,
-    ipCountry
+    ipCountry,
+    hasTemplate ? sourceIndices(nodes) : undefined
   );
   for (const [key, hit] of result.hits) {
     if (!hit.applied) continue;
@@ -130,6 +155,35 @@ function nodePort(node: ParsedNode): number | undefined {
 
 function nodeOriginName(node: ParsedNode): string {
   return typeof node.name === "string" ? node.name : "";
+}
+
+/**
+ * 监控源的流量明细，供管理端的模板预览使用。
+ *
+ * 预览必须和生成链路算出同一个名字，所以把节点上的 `_monitor*` 原样带出去，
+ * 前端再还原成同名内部键，喂给同一个模板函数求值。
+ */
+function monitorSummaryOf(node: ParsedNode): NodeSummary["monitor"] | undefined {
+  const record = node as unknown as Record<string, unknown>;
+  const read = (key: string): string => {
+    const value = record[key];
+    return typeof value === "string" ? value.trim() : "";
+  };
+  const name = read(MONITOR_SERVER_NAME_KEY);
+  const used = read(MONITOR_USED_KEY);
+  const tail = read(MONITOR_TRAFFIC_TAIL_KEY);
+  if (!name || !used || !tail) return undefined;
+  const total = read(MONITOR_TOTAL_KEY);
+  const left = read(MONITOR_LEFT_KEY);
+  const percent = read(MONITOR_PERCENT_KEY);
+  return {
+    name,
+    used,
+    tail,
+    ...(total ? { total } : {}),
+    ...(left ? { left } : {}),
+    ...(percent ? { percent } : {}),
+  };
 }
 
 /**
@@ -156,6 +210,8 @@ export function toNodeSummary(
   const name = hit?.name ?? originName;
   const server = nodeServer(node);
   const country = server ? ipCountry(server) : "";
+  const monitor = monitorSummaryOf(node);
+  const monitorServerId = monitorServerIdOf(node);
   return {
     key,
     renameKey,
@@ -165,6 +221,8 @@ export function toNodeSummary(
     ...(server ? { server } : {}),
     ...(nodePort(node) !== undefined ? { port: nodePort(node) } : {}),
     ...(country ? { country } : {}),
+    ...(monitorServerId ? { monitorServerId } : {}),
+    ...(monitor ? { monitor } : {}),
     renamed: Boolean(hit && name !== originName),
     ...(hit && name !== originName ? { renameSource: hit.source } : {}),
   };

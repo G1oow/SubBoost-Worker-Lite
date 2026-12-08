@@ -793,8 +793,9 @@ export function SourcesPanel({
           <DialogHeader>
             <DialogTitle>{nodesDialog ? `节点 · ${nodesDialog.source.name}` : "节点"}</DialogTitle>
           </DialogHeader>
+          {/* 内容区 min-w-0：弹窗是 grid 容器，子项默认 min-width: auto，长名称会把轨道撑宽 */}
           {nodesDialog ? (
-            <div className="space-y-4">
+            <div className="min-w-0 space-y-4">
               {nodesDialog.error ? (
                 <p className="text-sm text-danger-note-fg" role="alert">
                   {nodesDialog.error}
@@ -805,6 +806,7 @@ export function SourcesPanel({
                 onChange={(next) => setNodesDialog({ ...nodesDialog, template: next })}
                 sourceName={nodesDialog.source.name}
                 nodes={nodesDialog.data?.nodes ?? []}
+                monitorVariables={nodesDialog.source.kind === "monitor"}
               />
               {nodesDialog.source.kind === "monitor" ? (
                 <InlineNote tone="warning">

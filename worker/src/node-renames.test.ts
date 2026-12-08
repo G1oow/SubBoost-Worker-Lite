@@ -300,3 +300,26 @@ describe("命名模板的 {flag}", () => {
     expect(unknown.country).toBeUndefined();
   });
 });
+
+describe("命名模板的 {index}", () => {
+  it("numbers by the position in the whole source, even when a sibling is renamed by hand", () => {
+    // 三个节点的身份字段各不相同，否则指纹相同会被当成同一个节点
+    const first = ssNode("甲", { port: 8388 });
+    const second = ssNode("乙", { port: 8389 });
+    const third = ssNode("丙", { port: 8390 });
+    const resolved = resolveNodeNames(
+      [first, second, third],
+      { [nodeRenameKey(second)]: "我起的名" },
+      "{index}"
+    );
+
+    expect(resolved.get(nodeRenameKey(first))).toEqual({ name: "1", source: "template" });
+    expect(resolved.get(nodeRenameKey(third))).toEqual({ name: "3", source: "template" });
+    expect(resolved.get(nodeRenameKey(second))).toEqual({ name: "我起的名", source: "manual" });
+  });
+
+  it("keeps {index} out of the missing list for real sources", () => {
+    const [summary] = collectNodeSummaries([ssNode("甲")], undefined, "{index}-{protocol}");
+    expect(summary).toMatchObject({ name: "1-ss", renamed: true, renameSource: "template" });
+  });
+});

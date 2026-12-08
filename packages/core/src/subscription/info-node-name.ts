@@ -22,12 +22,33 @@ const TRAFFIC_AMOUNT_RE = /^\d+(?:\.\d+)?[BKMGT]?$/;
 /** 名称 ｜ 已用/总量（或只有已用） */
 const MONITOR_TRAFFIC_TAIL_RE = /｜\s*([^\s/]+)(?:\/([^\s/]+))?$/;
 
-function hasMonitorTrafficTail(name: string): boolean {
+export function hasMonitorTrafficTail(name: string): boolean {
   const match = MONITOR_TRAFFIC_TAIL_RE.exec(name);
   if (!match) return false;
   const [, used, total] = match;
   if (!TRAFFIC_AMOUNT_RE.test(used)) return false;
   return total === undefined || TRAFFIC_AMOUNT_RE.test(total);
+}
+
+/**
+ * 把监控节点名拆成「主体 + 流量尾巴」。
+ *
+ * 名字里的主体是可装饰的显示名，尾巴是数据本身。允许模板改名之后，源内去重的
+ * ` (2)` 后缀只能插在主体后面：拼到尾巴后面会变成 `｜ 67.7G/250G (2)`，
+ * 正则不再命中，节点会从「只进节点选择」变成可连接代理。
+ * 没有合法尾巴时 `tail` 为空串，由调用方决定补什么。
+ */
+export function splitMonitorTrafficTail(name: string): { body: string; tail: string } {
+  const trimmed = name.trim();
+  const match = MONITOR_TRAFFIC_TAIL_RE.exec(trimmed);
+  if (!match) return { body: trimmed, tail: "" };
+  const [, used, total] = match;
+  if (!TRAFFIC_AMOUNT_RE.test(used)) return { body: trimmed, tail: "" };
+  if (total !== undefined && !TRAFFIC_AMOUNT_RE.test(total)) return { body: trimmed, tail: "" };
+  return {
+    body: trimmed.slice(0, match.index).trim(),
+    tail: total === undefined ? used : `${used}/${total}`,
+  };
 }
 
 export function isSubscriptionInfoNodeName(name: string): boolean {

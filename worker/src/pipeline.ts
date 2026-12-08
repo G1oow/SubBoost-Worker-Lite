@@ -12,7 +12,7 @@ import {
   nodeOrderEntry,
   normalizeNodeOrder,
 } from "@subboost/core/subscription/node-order";
-import { getNodeSourceIds, SOURCE_IDS_KEY, withNodeSourceId } from "@subboost/core/subscription/node-source-state";
+import { getNodeOriginName, getNodeSourceIds, SOURCE_IDS_KEY, withNodeSourceId } from "@subboost/core/subscription/node-source-state";
 import { buildBase64Subscription } from "@subboost/core/subscription/share-links";
 import { buildV2rayNInnerSubscription } from "@subboost/core/subscription/v2rayn-inner";
 import type { SubscriptionResponseInfo } from "@subboost/core/subscription/subscription-response-info";
@@ -300,12 +300,15 @@ function mergeSnapshotNodes(
       seen.set(key, merged);
       if (isMonitor && monitorWanted.size > 0) {
         const displayName = typeof merged.name === "string" ? merged.name : "";
-        // 白名单里可能是展示名（旧数据）、名称主体或服务器 id（改名/刷新都不受影响）
+        // 白名单里可能是展示名（旧数据）、名称主体或服务器 id（改名/刷新都不受影响）。
+        // 展示名兜底要同时比「现在的名字」与「源里的原名」：套了命名模板之后主体会变，
+        // 只比展示名会让旧白名单静默丢节点。
         const serverId = monitorServerIdOf(merged);
         const matched =
           monitorWanted.has(displayName) ||
           (serverId !== "" && monitorWanted.has(serverId)) ||
-          monitorWantedCores.has(monitorNameCore(displayName));
+          monitorWantedCores.has(monitorNameCore(displayName)) ||
+          monitorWantedCores.has(monitorNameCore(getNodeOriginName(merged)));
         if (!matched) continue;
       }
       nodes.push(merged);
