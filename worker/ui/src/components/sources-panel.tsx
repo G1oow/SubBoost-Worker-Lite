@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Boxes, LoaderCircle, Network, Pencil, Plus, Trash2 } from "lucide-react";
+import { Boxes, Check, LoaderCircle, Network, Pencil, Plus, Trash2 } from "lucide-react";
 import { Icon } from "@subboost/ui/components/ui/icon";
 import { Badge } from "@subboost/ui/components/ui/badge";
 import { Button } from "@subboost/ui/components/ui/button";
@@ -22,10 +22,13 @@ import { SortableHandle, SortableItem, SortableList } from "@subboost/ui/compone
 import { SwitchField } from "@subboost/ui/components/ui/switch-field";
 import { Textarea } from "@subboost/ui/components/ui/textarea";
 import { useToast } from "@subboost/ui/components/ui/toaster";
+import { cn } from "@subboost/ui/lib/utils";
 import { NodeNameTemplateEditor } from "./node-name-template-editor";
 import { NodeRenameEditor } from "./node-rename-editor";
 import type {
   AppState,
+  MonitorServerPreview,
+  MonitorServersResponse,
   NodeRenames,
   NodeSummary,
   ParseNodesResponse,
@@ -43,6 +46,16 @@ export type SourcesPanelProps = {
   onParseNodes?: (text: string) => Promise<ParseNodesResponse>;
   /** 读取某个源当前解析出的节点，用于单独改名 */
   onLoadNodes?: (sourceId: string) => Promise<SourceNodesResponse>;
+  /**
+   * 拉取监控实例的服务器列表，供「只监控这些服务器」勾选。
+   *
+   * 服务器 id 是上游生成的 UUID，用户没法从监控面板抄到，
+   * 所以必须由后端代拉一次，前端才能给出可选列表。
+   */
+  onPreviewMonitorServers?: (input: {
+    baseUrl: string;
+    appPassword?: string;
+  }) => Promise<MonitorServersResponse>;
 };
 
 type Draft = {
@@ -51,6 +64,12 @@ type Draft = {
   kind: SourceKind;
   url: string;
   manualText: string;
+  /** 监控源：实例根地址 */
+  monitorBaseUrl: string;
+  /** 监控源：私有站点访问口令 */
+  monitorAppPassword: string;
+  /** 监控源：服务器白名单，界面用逗号分隔的文本编辑 */
+  monitorServerIds: string;
   userAgent: string;
   enabled: boolean;
   nodeRenames: NodeRenames;
@@ -73,6 +92,9 @@ function emptyDraft(): Draft {
     kind: "remote",
     url: "",
     manualText: "",
+    monitorBaseUrl: "",
+    monitorAppPassword: "",
+    monitorServerIds: "",
     userAgent: "",
     enabled: true,
     nodeRenames: {},
@@ -87,6 +109,9 @@ function toDraft(source: SourceDto): Draft {
     kind: source.kind,
     url: source.url ?? "",
     manualText: source.manualText ?? "",
+    monitorBaseUrl: source.monitorConfig?.baseUrl ?? "",
+    monitorAppPassword: source.monitorConfig?.appPassword ?? "",
+    monitorServerIds: (source.monitorConfig?.serverIds ?? []).join(", "),
     userAgent: source.userAgent ?? "",
     enabled: source.enabled,
     nodeRenames: { ...(source.nodeRenames ?? {}) },
@@ -94,12 +119,24 @@ function toDraft(source: SourceDto): Draft {
   };
 }
 
+/** 逗号（中英文）与空白都当分隔符，便于用户直接从别处粘贴 */
+function parseServerIdsInput(value: string): string[] {
+  return value
+    .split(/[,，\s]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
 function toInput(source: SourceDto): SourceInput {
   return {
     id: source.id,
     name: source.name,
     kind: source.kind,
-    ...(source.kind === "remote" ? { url: source.url } : { manualText: source.manualText }),
+    ...(source.kind === "remote" ? { url: source.url } : {}),
+    ...(source.kind === "manual" ? { manualText: source.manualText } : {}),
+    ...(source.kind === "monitor" && source.monitorConfig
+      ? { monitorConfig: source.monitorConfig }
+      : {}),
     enabled: source.enabled,
     ...(source.userAgent ? { userAgent: source.userAgent } : {}),
     ...(source.nodeRenames && Object.keys(source.nodeRenames).length > 0
@@ -109,7 +146,14 @@ function toInput(source: SourceDto): SourceInput {
   };
 }
 
-export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNodes }: SourcesPanelProps) {
+export function SourcesPanel({
+  state,
+  onSave,
+  onReorder,
+  onParseNodes,
+  onLoadNodes,
+  onPreviewMonitorServers,
+}: SourcesPanelProps) {
   const { toast } = useToast();
   const [open, setOpen] = React.useState(false);
   const [draft, setDraft] = React.useState<Draft>(emptyDraft());
@@ -117,6 +161,12 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState("");
   const [parse, setParse] = React.useState<ParseState>(EMPTY_PARSE);
+  /** 监控实例的服务器列表：填了地址后手动点「拉取」，避免边打字边打上游 */
+  const [monitorPreview, setMonitorPreview] = React.useState<{
+    status: "idle" | "loading" | "ready" | "error";
+    servers: MonitorServerPreview[];
+    message: string;
+  }>({ status: "idle", servers: [], message: "" });
 
   const [nodesDialog, setNodesDialog] = React.useState<{
     source: SourceDto;
@@ -183,6 +233,49 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
     setOpen(true);
   };
 
+  /**
+   * 拉取监控实例的服务器列表。
+   *
+   * 只在用户点按钮时触发：地址与口令都可能还在编辑中，自动拉取会打出一串失败请求。
+   */
+  const handleLoadMonitorServers = async () => {
+    if (!onPreviewMonitorServers) return;
+    const baseUrl = draft.monitorBaseUrl.trim();
+    if (!baseUrl) {
+      setMonitorPreview({ status: "error", servers: [], message: "先填监控地址" });
+      return;
+    }
+    setMonitorPreview({ status: "loading", servers: [], message: "" });
+    try {
+      const result = await onPreviewMonitorServers({
+        baseUrl,
+        ...(draft.monitorAppPassword.trim() ? { appPassword: draft.monitorAppPassword.trim() } : {}),
+      });
+      const servers = result.servers.filter((item) => item.id);
+      setMonitorPreview({
+        status: "ready",
+        servers,
+        message: servers.length === 0 ? "该实例没有服务器" : "",
+      });
+    } catch (err) {
+      setMonitorPreview({
+        status: "error",
+        servers: [],
+        message: err instanceof Error ? err.message : "拉取失败",
+      });
+    }
+  };
+
+  /** 勾选/取消某台服务器：直接把 id 写回 draft 的逗号分隔文本 */
+  const toggleMonitorServer = (id: string, checked: boolean) => {
+    const current = parseServerIdsInput(draft.monitorServerIds);
+    const next = checked
+      ? current.includes(id)
+        ? current
+        : [...current, id]
+      : current.filter((item) => item !== id);
+    setDraft({ ...draft, monitorServerIds: next.join(", ") });
+  };
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     setError("");
@@ -198,8 +291,21 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
       setError("请填写节点文本");
       return;
     }
+    const monitorBaseUrl = draft.monitorBaseUrl.trim();
+    if (draft.kind === "monitor") {
+      if (!monitorBaseUrl) {
+        setError("请填写监控地址");
+        return;
+      }
+      if (!/^https?:\/\/\S+$/i.test(monitorBaseUrl)) {
+        setError("监控地址必须是 http:// 或 https:// 开头的完整地址");
+        return;
+      }
+    }
 
     const renames = Object.keys(draft.nodeRenames).length > 0 ? draft.nodeRenames : undefined;
+    const monitorServerIds = parseServerIdsInput(draft.monitorServerIds);
+    const monitorAppPassword = draft.monitorAppPassword.trim();
     const input: SourceInput = {
       ...(draft.id ? { id: draft.id } : {}),
       name: draft.name.trim(),
@@ -208,7 +314,17 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
       ...(draft.userAgent.trim() ? { userAgent: draft.userAgent.trim() } : {}),
       ...(renames ? { nodeRenames: renames } : {}),
       ...(draft.nodeNameTemplate.trim() ? { nodeNameTemplate: draft.nodeNameTemplate.trim() } : {}),
-      ...(draft.kind === "remote" ? { url: draft.url.trim() } : { manualText: draft.manualText }),
+      ...(draft.kind === "remote" ? { url: draft.url.trim() } : {}),
+      ...(draft.kind === "manual" ? { manualText: draft.manualText } : {}),
+      ...(draft.kind === "monitor"
+        ? {
+            monitorConfig: {
+              baseUrl: monitorBaseUrl,
+              ...(monitorAppPassword ? { appPassword: monitorAppPassword } : {}),
+              ...(monitorServerIds.length > 0 ? { serverIds: monitorServerIds } : {}),
+            },
+          }
+        : {}),
     };
 
     const next = state.sources.map(toInput);
@@ -371,7 +487,7 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="truncate text-sm font-medium text-fg">{source.name}</span>
                         <Badge variant="secondary">
-                          {source.kind === "remote" ? "远程" : "手动"}
+                          {source.kind === "remote" ? "远程" : source.kind === "monitor" ? "监控" : "手动"}
                         </Badge>
                         <Badge variant={source.enabled ? "success" : "outline"}>
                           {source.enabled ? "启用" : "停用"}
@@ -442,6 +558,7 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
                 <SelectContent>
                   <SelectItem value="remote">远程订阅 URL</SelectItem>
                   <SelectItem value="manual">手动节点文本</SelectItem>
+                  <SelectItem value="monitor">服务器监控（剩余流量）</SelectItem>
                 </SelectContent>
               </Select>
             </FormField>
@@ -454,6 +571,121 @@ export function SourcesPanel({ state, onSave, onReorder, onParseNodes, onLoadNod
                   placeholder="https://example.com/sub?token=..."
                 />
               </FormField>
+            ) : draft.kind === "monitor" ? (
+              <>
+                <FormField
+                  label="监控地址"
+                  required
+                  description="CF-Server-Monitor 实例根地址，仅支持 http/https 且必须通过 SSRF 校验。"
+                >
+                  <Input
+                    value={draft.monitorBaseUrl}
+                    onChange={(event) => setDraft({ ...draft, monitorBaseUrl: event.target.value })}
+                    placeholder="https://monitor.example.com"
+                  />
+                </FormField>
+                <FormField
+                  label="访问口令"
+                  description="私有站点填写「App 访问口令」，公开站点留空。"
+                >
+                  <Input
+                    type="password"
+                    value={draft.monitorAppPassword}
+                    onChange={(event) =>
+                      setDraft({ ...draft, monitorAppPassword: event.target.value })
+                    }
+                    placeholder="留空表示公开站点"
+                    autoComplete="off"
+                  />
+                </FormField>
+                <div className="space-y-2 rounded-xl border border-ink/10 bg-ink/5 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-fg-80">只监控这些服务器</p>
+                      <p className="text-2xs text-fg-45">
+                        不勾选表示该实例全部服务器。
+                      </p>
+                    </div>
+                    <LoadingButton
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      loading={monitorPreview.status === "loading"}
+                      onClick={() => void handleLoadMonitorServers()}
+                      disabled={!onPreviewMonitorServers || !draft.monitorBaseUrl.trim()}
+                    >
+                      拉取服务器列表
+                    </LoadingButton>
+                  </div>
+
+                  {monitorPreview.status === "error" ? (
+                    <p className="text-2xs text-danger-note-fg">{monitorPreview.message}</p>
+                  ) : null}
+                  {monitorPreview.status === "ready" && monitorPreview.servers.length === 0 ? (
+                    <p className="text-2xs text-fg-45">{monitorPreview.message || "该实例没有服务器"}</p>
+                  ) : null}
+
+                  {monitorPreview.servers.length > 0 ? (
+                    <>
+                      {/* 与「绑定源」列表同一种勾选卡片：方形勾选框 + 整行可点 + 高亮态，
+                          裸 checkbox 与项目其它表单控件不是一套视觉 */}
+                      <ul className="max-h-56 space-y-1.5 overflow-y-auto">
+                        {monitorPreview.servers.map((server) => {
+                          const checked = parseServerIdsInput(draft.monitorServerIds).includes(
+                            server.id
+                          );
+                          return (
+                            <li key={server.id}>
+                              <button
+                                type="button"
+                                onClick={() => toggleMonitorServer(server.id, !checked)}
+                                aria-pressed={checked}
+                                className={cn(
+                                  "flex w-full items-center gap-2 rounded-xl border px-3 py-2 text-left text-xs transition-[border-color,background-color,color] duration-200",
+                                  checked
+                                    ? "border-primary-500/50 bg-primary-500/20 text-fg"
+                                    : "border-ink/10 bg-surface text-fg-70 hover:border-ink/20 hover:bg-ink/10"
+                                )}
+                              >
+                                <span
+                                  aria-hidden="true"
+                                  className={cn(
+                                    "flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors",
+                                    checked ? "border-primary-500 bg-primary-500/70" : "border-ink/25"
+                                  )}
+                                >
+                                  {checked ? <Icon icon={Check} size="xs" className="text-fg" /> : null}
+                                </span>
+                                <span className="min-w-0 flex-1 break-all">
+                                  {server.preview || server.name || server.id}
+                                </span>
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                      <p className="text-2xs text-fg-45">
+                        已选 {parseServerIdsInput(draft.monitorServerIds).length} / {monitorPreview.servers.length}
+                      </p>
+                    </>
+                  ) : null}
+
+                  {/* 列表拉不到时（或用户想手填）仍可手工输入 id */}
+                  <Input
+                    value={draft.monitorServerIds}
+                    onChange={(event) =>
+                      setDraft({ ...draft, monitorServerIds: event.target.value })
+                    }
+                    placeholder="服务器 id，逗号分隔；留空表示全部"
+                    aria-label="服务器 id 列表"
+                  />
+                </div>
+                <p className="rounded-xl border border-ink/10 bg-ink/5 p-3 text-2xs text-fg-60">
+                  每台服务器生成一条「🇸🇬 SG 名称 ｜ 已用/总量」信息节点，只出现在 🚀
+                  节点选择里，不会被测速组与业务组使用。流量上限需在监控实例里填纯数字（单位
+                  GB）。
+                </p>
+              </>
             ) : (
               <FormField label="节点文本" required description="每行一个节点链接，最多 512 KiB。">
                 <Textarea

@@ -162,6 +162,28 @@ describe("applyNodeNameTemplate", () => {
     expect(result.hitCount).toBe(2);
   });
 
+  it("leaves info nodes untouched so their prefix keeps them recognised", () => {
+    // `剩余流量：…` 的语义就写在前缀里：被模板改成 `[HK]剩余流量：…` 之后，
+    // isSubscriptionInfoNodeName 不再命中，节点会从「只留在节点选择」变成可用代理。
+    const infoNode = node({ name: "剩余流量：香港 01 700 GB / 1000 GB" });
+    const nodes = [infoNode, node({ name: "A" })];
+    const result = applyNodeNameTemplate(nodes, "[{protocol}]{name}", keyOf);
+
+    expect(result.nodes[0].name).toBe("剩余流量：香港 01 700 GB / 1000 GB");
+    expect(result.nodes[0]).toBe(infoNode);
+    expect(result.nodes[1].name).toBe("[vless]A");
+    // 信息节点不算「被模板改过名」
+    expect(result.hitCount).toBe(1);
+    expect(result.hits.has(keyOf(infoNode))).toBe(false);
+  });
+
+  it("does not let info nodes reserve template names", () => {
+    // 信息节点原样输出，不参与 usedNames 占位：模板产物仍然从第一个可用后缀开始
+    const nodes = [node({ name: "剩余流量：X" }), node({ name: "A" })];
+    const result = applyNodeNameTemplate(nodes, "{protocol}", keyOf);
+    expect(result.nodes.map((item) => item.name)).toEqual(["剩余流量：X", "vless"]);
+  });
+
   it("returns the input untouched when the template is blank", () => {
     const nodes = [node()];
     const result = applyNodeNameTemplate(nodes, undefined, keyOf);

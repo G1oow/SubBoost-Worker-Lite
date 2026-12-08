@@ -3,7 +3,17 @@
 export type NodeRenames = Record<string, string>;
 
 
-export type SourceKind = "remote" | "manual";
+export type SourceKind = "remote" | "manual" | "monitor";
+
+/** 监控源配置：绑定一个 CF-Server-Monitor 实例，取其服务器剩余流量 */
+export type MonitorSourceConfig = {
+  /** 监控实例根地址 */
+  baseUrl: string;
+  /** 私有站点需要的访问口令，公开站点留空 */
+  appPassword?: string;
+  /** 只输出这些服务器；空 = 全部 */
+  serverIds?: string[];
+};
 
 export type SourceDto = {
   id: string;
@@ -11,6 +21,7 @@ export type SourceDto = {
   kind: SourceKind;
   url?: string;
   manualText?: string;
+  monitorConfig?: MonitorSourceConfig;
   enabled: boolean;
   userAgent?: string;
   nodeRenames?: NodeRenames;
@@ -112,6 +123,7 @@ export type SourceInput = {
   kind: SourceKind;
   url?: string;
   manualText?: string;
+  monitorConfig?: MonitorSourceConfig;
   enabled?: boolean;
   userAgent?: string;
   nodeRenames?: NodeRenames;
@@ -139,7 +151,26 @@ export type ParseNodesResponse = {
   totalFailed: number;
   errors: string[];
 };
+/**
+ * `POST /api/monitor/servers` 的响应：监控实例里的服务器列表。
+ *
+ * `id` 是上游生成的 UUID，用户无法从监控面板抄到，所以必须先拉一次再勾选。
+ * `preview` 与生成的节点名同源，前端直接展示即可，不必再实现一遍格式化。
+ */
+export type MonitorServerPreview = {
+  id: string;
+  name: string;
+  region?: string;
+  /** 流量上限（GB）；上游填了带单位的文本时为 undefined */
+  limitGb?: number;
+  usedBytes: number;
+  /** 预览节点名，例如 `🇸🇬 SG 新加坡 01 ｜ 67.7G/1T` */
+  preview: string;
+};
 
+export type MonitorServersResponse = {
+  servers: MonitorServerPreview[];
+};
 export type SourceNodesResponse = {
   source: {
     id: string;
