@@ -1,4 +1,5 @@
 import type { ParsedNode } from "@subboost/core/types/node";
+import type { MonitorSourceConfig } from "@subboost/core/subscription/monitor-traffic-nodes";
 import type { SubscriptionResponseInfo } from "@subboost/core/subscription/subscription-response-info";
 
 
@@ -36,6 +37,15 @@ export const MAX_SOURCE_NAME_LENGTH = 80;
 export const MAX_NODE_NAME_LENGTH = 120;
 export const MAX_NODE_RENAMES = 4000;
 export const MAX_PREVIEW_NODES = 500;
+/**
+ * 监控源（`kind: "monitor"`）的业务上限。
+ *
+ * `serverIds` 是「只输出这几台」的白名单，条数与节点上限同量级即可；
+ * 口令沿用 App 访问口令的长度区间（16-32 位可见 ASCII），上限放宽到 64 只为容错，
+ * 真正的强度要求由监控实例自己决定。
+ */
+export const MAX_MONITOR_SERVER_IDS = 100;
+export const MAX_MONITOR_APP_PASSWORD_LENGTH = 64;
 /**
  * 「节点排序」画布一次加载的节点上限。
  *
@@ -76,7 +86,15 @@ export const SHORT_CODE_LENGTH = 16;
  */
 export const SHORT_CODE_PATTERN = /^(?:[A-Za-z0-9_-]{8}|[A-Za-z0-9_-]{16})$/;
 
-export type SourceKind = "remote" | "manual";
+/**
+ * 源的类型。
+ *
+ * - `remote`：远程订阅 URL，抓下来解析成节点；
+ * - `manual`：手写节点文本；
+ * - `monitor`：绑定一个 CF-Server-Monitor 实例，把每台服务器的剩余流量变成信息节点。
+ *   `monitor` 源不产出可用代理，也不会参与 `subscription-userinfo` 的聚合。
+ */
+export type SourceKind = "remote" | "manual" | "monitor";
 
 export type SourceInput = {
   // 全量替换保存时携带既有 id，可保留该源的快照；缺省视为新建
@@ -85,6 +103,8 @@ export type SourceInput = {
   kind: SourceKind;
   url?: string;
   manualText?: string;
+  // 仅 kind === "monitor" 时有值
+  monitorConfig?: MonitorSourceConfig;
   enabled?: boolean;
   userAgent?: string;
   // 节点显示名覆盖表（key 见 nodeRenameKey）
@@ -99,6 +119,7 @@ export type SourceDto = {
   kind: SourceKind;
   url?: string;
   manualText?: string;
+  monitorConfig?: MonitorSourceConfig;
   enabled: boolean;
   userAgent?: string;
   nodeRenames?: NodeRenames;

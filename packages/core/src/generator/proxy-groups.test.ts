@@ -594,17 +594,21 @@ describe("proxy group generator", () => {
     const rejectLocal = groups.find((group) => group.name === "Reject Local");
     const filteredReject = groups.find((group) => group.name === "Filtered Reject");
 
-    // 节点选择 = 全部节点（信息节点除外）+ 显式追加的自定义组 - 显式排除的节点
+    // 节点选择 = 全部节点（含信息节点）+ 显式追加的自定义组 - 显式排除的节点
+    // 信息节点必须留在节点选择里：不在任何组内的 proxies 条目在客户端节点列表里看不到
     expect(auto).toEqual({
       name: "节点选择",
       type: "select",
-      proxies: ["Korea Node", "Direct Local"],
+      proxies: ["余额 | 10GB", "Korea Node", "Direct Local"],
     });
-    expect(auto?.proxies).not.toContain("余额 | 10GB");
+    expect(auto?.proxies).toContain("余额 | 10GB");
     expect(auto?.proxies).not.toContain("US Node");
     expect(directLocal?.proxies?.slice(0, 2)).toEqual(["DIRECT", "US Node"]);
     expect(directLocal?.proxies).not.toContain("Direct Local");
+    // 信息节点不能渗进其它组：测速/业务组仍然只见真实节点
+    expect(directLocal?.proxies).not.toContain("余额 | 10GB");
     expect(rejectLocal?.proxies?.slice(0, 2)).toEqual(["REJECT", "DIRECT"]);
+    expect(rejectLocal?.proxies).not.toContain("余额 | 10GB");
     expect(filteredReject?.proxies).toEqual(["REJECT", "DIRECT", "Korea Node"]);
     // 默认分流的成员表固定，includeInGroupMembers 的自定义组不会自动进入
     expect(groups.find((group) => group.name === "默认分流")?.proxies).toEqual(["节点选择", "DIRECT"]);

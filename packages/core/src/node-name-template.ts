@@ -1,4 +1,5 @@
 import { makeUniqueName } from "./subscription/node-source-state";
+import { isSubscriptionInfoNodeName } from "./subscription/info-node-name";
 import { zhCountryName } from "./country-names-zh";
 
 export const DEFAULT_NODE_NAME_TEMPLATE = "[{tag}]{name}";
@@ -317,6 +318,10 @@ export function validateNodeNameTemplate(value: unknown): NodeNameTemplateValida
  * `sourceName` 供 `{sourceName}` 使用，按源传入（同一个节点在不同源里取值不同）；
  * `lookupIpCountry` 供 `{flag}` 使用，由调用方注入（见 `nodeNameTemplateValues`）。
  * 没被模板改动的节点保持原名，即使重名也不加后缀。
+ *
+ * **信息节点不参与模板求值**：`剩余流量：…` 这类节点的语义就写在前缀里，一旦被模板
+ * 改成 `[HK]剩余流量：…`，`isSubscriptionInfoNodeName` 立刻不再命中，节点会从
+ * 「只留在节点选择」变成混进测速组与业务组的可用代理。它们原样输出，也不占 `usedNames`。
  */
 export function applyNodeNameTemplate<T>(
   nodes: readonly T[],
@@ -330,24 +335,35 @@ export function applyNodeNameTemplate<T>(
   const raw = typeof template === "string" ? template.trim() : "";
   if (!raw) return { nodes: [...nodes], hits, hitCount: 0 };
 
+  const isInfoNode = (node: T): boolean =>
+    isSubscriptionInfoNodeName(readString(node as Record<string, unknown>, "name"));
+
   const usedNames = new Set<string>(reserved ?? []);
   const renders = nodes.map((node) => ({
     node,
+    infoNode: isInfoNode(node),
     render: renderNodeNameTemplate(node, raw, sourceName, lookupIpCountry),
   }));
-  // 先占位未被模板改动的名字，避免模板产物「抢走」别人的原名
-  for (const { render } of renders) {
+  // 先占位「不会被模板改动的名字」，避免模板产物抢走别人的原名。
+  // 信息节点占的是它自己的原名（它原样输出），不是模板给它算出来的名字——
+  // 用 render.name 占位会让模板产物凭空跳到 (2)。
+  for (const { node, infoNode, render } of renders) {
+    if (infoNode) {
+      usedNames.add(readString(node as Record<string, unknown>, "name"));
+      continue;
+    }
     if (!render.applied) usedNames.add(render.name);
   }
 
   const next: T[] = [];
   let hitCount = 0;
-  for (const { node, render } of renders) {
+  for (const { node, infoNode, render } of renders) {
     const before = readString(node as Record<string, unknown>, "name");
-    if (!render.applied) {
+    // 信息节点原样输出：它的名字是跨模块契约，不是可装饰的显示名
+    if (infoNode || !render.applied) {
       next.push(node);
       // 名字没变但有空变量时也要记一笔：界面上要提示「这个节点的 {ip} 为空」
-      if (render.missing.length > 0) {
+      if (!infoNode && render.missing.length > 0) {
         hits.set(keyOf(node), { before, after: before, missing: render.missing, applied: false });
       }
       continue;

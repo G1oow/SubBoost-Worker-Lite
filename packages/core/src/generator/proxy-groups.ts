@@ -159,9 +159,16 @@ export function generateProxyGroups(options: ProxyGroupGenerateOptions): ProxyGr
   };
   /** 只含节点：⚡ 节点选择这类测速组不能把出口组当成员，否则「自动」变成手选 */
   const nodeOnlyNames = filteredNodeNames.filter((name) => !chainLandingToExit.has(name));
-  /** 链感知的成员列表：落地节点被原地替换成出口组名 */
+  /** 链感知的成员列表：落地节点被原地替换成出口组名。信息节点已在上面的 filteredNodeNames 里被剔除 */
   const memberNames = chainAwareNames(filteredNodeNames);
-  /** 🚀 节点选择用全量节点名（含信息节点） */
+  /**
+   * 🚀 节点选择 用的全量列表（含信息节点）。
+   *
+   * 信息节点是 `direct` 类型、只承载文本（「剩余流量：…」/「当前订阅暂无绑定源」），
+   * 不能让它们参与测速与业务分流，但**必须**出现在某个组里：mihomo 只把组内成员
+   * 暴露给用户，不在任何组里的 proxies 条目只在 API 的 GLOBAL 里可见，客户端节点
+   * 列表看不到。所以业务组用 filteredNodeNames，这个组用全量。
+   */
   const allMemberNames = chainAwareNames(nodeNames);
   const groups: ProxyGroup[] = [];
   const processedModules = new Set<string>();
@@ -196,14 +203,23 @@ export function generateProxyGroups(options: ProxyGroupGenerateOptions): ProxyGr
     return out;
   };
   const fallbackTargets = (...targets: unknown[]) => policyTargets(...targets, "DIRECT", "REJECT");
-  /** 内置分组的固定成员表 → 组名列表（节点全集按链感知替换） */
-  const resolveModuleMemberNames = (members: ProxyGroupModuleMember[]): string[] => {
+  /**
+   * 内置分组的固定成员表 → 组名列表（节点全集按链感知替换）。
+   *
+   * `{ nodes: true }` 展开成节点全集时按模块分流：只有 `auto`（🚀 节点选择）用含信息
+   * 节点的全量列表，其它组（测速组、业务组）继续用过滤后的列表。
+   */
+  const resolveModuleMemberNames = (
+    members: ProxyGroupModuleMember[],
+    moduleId: string
+  ): string[] => {
+    const nodeMemberNames = moduleId === "auto" ? allMemberNames : memberNames;
     const out: string[] = [];
     for (const member of members) {
       if (typeof member === "string") {
         out.push(member);
       } else if ("nodes" in member && member.nodes) {
-        out.push(...memberNames);
+        out.push(...nodeMemberNames);
       } else if ("module" in member) {
         const name = moduleNames[member.module];
         if (name) out.push(name);
@@ -284,7 +300,7 @@ export function generateProxyGroups(options: ProxyGroupGenerateOptions): ProxyGr
         name: moduleName,
         type: "select",
         proxies: resolveGroupProxyNames(
-          resolveModuleMemberNames(module.members).filter((target) => target !== moduleName),
+          resolveModuleMemberNames(module.members, module.id).filter((target) => target !== moduleName),
           advanced,
           { kind: "module", id: module.id, name: moduleName }
         ),

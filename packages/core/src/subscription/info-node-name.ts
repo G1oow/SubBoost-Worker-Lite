@@ -2,17 +2,40 @@
  * Airport subscriptions often encode account metadata as proxy nodes. They
  * should remain visible in the main selection list, but must not be treated as
  * usable proxies for url-test, fallback, or routing policy groups.
+ *
+ * 三种来源都覆盖：
+ * - 机场惯例：`剩余流量：…`、`套餐到期：…`、`余额 | …` 这类前缀；
+ * - 本项目监控源的旧格式：`流量：67.6G/250G 🇸🇬名称`；
+ * - 本项目监控源的新格式：`🇸🇬 SG 名称 ｜ 67.7G/250G`。
+ *
+ * 新格式的名称在前，没法靠前缀判断，改用「全角竖线 + 后面必须是流量数字」来识别：
+ * 要求 `｜` 后紧跟 `数字+单位` 或 `数字+单位/数字+单位`，且整串到结尾，
+ * 这样名字里带 `｜` 的真实节点（如 `HK 01 ｜ 专线`）不会被误判。
  */
 const SUBSCRIPTION_INFO_NODE_NAME_RE =
-  /^(剩余流量|剩余订阅流量|距离下次重置剩余|套餐到期|订阅到期|到期时间|过期时间)\s*[:：]/;
+  /^(剩余流量|剩余订阅流量|距离下次重置剩余|套餐到期|订阅到期|到期时间|过期时间|流量)\s*[:：]/;
 const PIPE_STYLE_ACCOUNT_INFO_NODE_NAME_RE = /^(余额|会员)\s*\|/;
 const SUBSCRIPTION_UPDATE_HINT_NODE_NAME_RE = /(版本太旧|请更新|更新软件|去官网更新)/;
+
+/** `67.7G` / `250G` / `1.5T` / `800M` / `0` —— 与 formatTrafficBytesCompact 的输出一致 */
+const TRAFFIC_AMOUNT_RE = /^\d+(?:\.\d+)?[BKMGT]?$/;
+/** 名称 ｜ 已用/总量（或只有已用） */
+const MONITOR_TRAFFIC_TAIL_RE = /｜\s*([^\s/]+)(?:\/([^\s/]+))?$/;
+
+function hasMonitorTrafficTail(name: string): boolean {
+  const match = MONITOR_TRAFFIC_TAIL_RE.exec(name);
+  if (!match) return false;
+  const [, used, total] = match;
+  if (!TRAFFIC_AMOUNT_RE.test(used)) return false;
+  return total === undefined || TRAFFIC_AMOUNT_RE.test(total);
+}
 
 export function isSubscriptionInfoNodeName(name: string): boolean {
   const trimmed = name.trim();
   return (
     SUBSCRIPTION_INFO_NODE_NAME_RE.test(trimmed) ||
     PIPE_STYLE_ACCOUNT_INFO_NODE_NAME_RE.test(trimmed) ||
-    SUBSCRIPTION_UPDATE_HINT_NODE_NAME_RE.test(trimmed)
+    SUBSCRIPTION_UPDATE_HINT_NODE_NAME_RE.test(trimmed) ||
+    hasMonitorTrafficTail(trimmed)
   );
 }

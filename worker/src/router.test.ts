@@ -87,7 +87,7 @@ describe("router auth", () => {
     const response = await route(apiRequest("/api/state"), h.env, h.deps);
     expect(response.status).toBe(200);
     const body = (await response.json()) as Record<string, unknown>;
-    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.11.5" });
+    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.12.5" });
     expect(body.configIsDefault).toBe(true);
     expect(body.status).toBeNull();
     expect(body.statusStaleAfterMs).toBe(24 * 60 * 60 * 1000);
@@ -195,6 +195,81 @@ describe("router sources", () => {
         method: "PUT",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ sources }),
+      }),
+      h.env,
+      h.deps
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ code: "VALIDATION_ERROR" });
+  });
+
+  it("接受 monitor 源并把配置原样存回", async () => {
+    const h = createHarness();
+    const response = await route(
+      apiRequest("/api/sources", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          sources: [
+            {
+              name: "监控",
+              kind: "monitor",
+              monitorConfig: {
+                baseUrl: "https://monitor.example.com/",
+                appPassword: "demo-app-password",
+                serverIds: ["srv-a", "srv-a", " srv-b "],
+              },
+            },
+          ],
+        }),
+      }),
+      h.env,
+      h.deps
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      sources: Array<{ kind: string; monitorConfig?: Record<string, unknown> }>;
+    };
+    expect(body.sources[0].kind).toBe("monitor");
+    expect(body.sources[0].monitorConfig).toEqual({
+      // 末尾斜杠被去掉，serverIds 去重并 trim
+      baseUrl: "https://monitor.example.com",
+      appPassword: "demo-app-password",
+      serverIds: ["srv-a", "srv-b"],
+    });
+  });
+
+  it("monitor 源缺地址或地址非法时拒绝保存", async () => {
+    const h = createHarness();
+    const cases = [
+      { name: "缺地址", kind: "monitor", monitorConfig: {} },
+      { name: "缺配置", kind: "monitor" },
+      { name: "非法地址", kind: "monitor", monitorConfig: { baseUrl: "not-a-url" } },
+      // 内网地址必须被 SSRF 校验拦住，否则 Worker 会被当成内网探针
+      { name: "内网地址", kind: "monitor", monitorConfig: { baseUrl: "http://127.0.0.1:8787" } },
+      { name: "元数据地址", kind: "monitor", monitorConfig: { baseUrl: "http://169.254.169.254" } },
+    ];
+    for (const source of cases) {
+      const response = await route(
+        apiRequest("/api/sources", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ sources: [source] }),
+        }),
+        h.env,
+        h.deps
+      );
+      expect(response.status, `${source.name} 应被拒绝`).toBe(400);
+    }
+  });
+
+  it("拒绝未知的源类型", async () => {
+    const h = createHarness();
+    const response = await route(
+      apiRequest("/api/sources", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ sources: [{ name: "x", kind: "unknown" }] }),
       }),
       h.env,
       h.deps

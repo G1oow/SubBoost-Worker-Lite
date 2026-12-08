@@ -573,3 +573,117 @@ describe("GET /api/dashboard", () => {
     expect(body.warnings).toEqual([]);
   });
 });
+
+describe("POST /api/monitor/servers", () => {
+  const MONITOR_PAYLOAD = JSON.stringify({
+    servers: [
+      {
+        id: "srv-1",
+        name: "香港 01",
+        region: "HK",
+        traffic_limit: "1000",
+        traffic_calc_type: "total",
+        net_rx_monthly: 100 * 1024 ** 3,
+        net_tx_monthly: 0,
+      },
+      { id: "srv-2", name: "无上限", traffic_limit: "1TB", net_rx_monthly: 10 * 1024 ** 3 },
+    ],
+  });
+
+  function monitorHarness(): Harness {
+    const h = createHarness();
+    h.deps.pipeline.fetchText = (async () => ({
+      status: 200,
+      headers: {},
+      text: MONITOR_PAYLOAD,
+      finalUrl: "https://monitor.example.com/api/servers",
+    })) as unknown as PipelineDeps["fetchText"];
+    return h;
+  }
+
+  it("returns server ids with a ready-to-show node name preview", async () => {
+    const h = monitorHarness();
+    const response = await route(
+      apiRequest("/api/monitor/servers", {
+        method: "POST",
+        body: JSON.stringify({ baseUrl: "https://monitor.example.com" }),
+      }),
+      h.env,
+      h.deps
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      servers: Array<{ id: string; region?: string; limitGb?: number; preview: string }>;
+    };
+    expect(body.servers).toHaveLength(2);
+    // id 必须回传：用户就是靠它勾选服务器
+    expect(body.servers[0]).toMatchObject({ id: "srv-1", region: "HK", limitGb: 1000 });
+    expect(body.servers[0].preview).toBe("🇭🇰 HK 香港 01 ｜ 100G/1T");
+    // 上限不是纯数字时不产出 limitGb，但预览仍给出「只有已用」的文案
+    expect(body.servers[1].limitGb).toBeUndefined();
+    expect(body.servers[1].preview).toBe("无上限 ｜ 10G");
+  });
+
+  it("forwards the app password as X-App-Password", async () => {
+    const h = createHarness();
+    let seen: Record<string, string> | undefined;
+    h.deps.pipeline.fetchText = (async (_url: string, options: { headers?: Record<string, string> }) => {
+      seen = options.headers;
+      return {
+        status: 200,
+        headers: {},
+        text: JSON.stringify({ servers: [] }),
+        finalUrl: "https://monitor.example.com/api/servers",
+      };
+    }) as unknown as PipelineDeps["fetchText"];
+
+    const response = await route(
+      apiRequest("/api/monitor/servers", {
+        method: "POST",
+        body: JSON.stringify({ baseUrl: "https://monitor.example.com", appPassword: "secret-1" }),
+      }),
+      h.env,
+      h.deps
+    );
+    expect(response.status).toBe(200);
+    expect(seen).toMatchObject({ "X-App-Password": "secret-1" });
+  });
+
+  it("rejects private addresses before calling upstream", async () => {
+    const h = createHarness();
+    const fetchText = h.deps.pipeline.fetchText;
+    let called = false;
+    h.deps.pipeline.fetchText = (async (...args: Parameters<typeof fetchText>) => {
+      called = true;
+      return fetchText(...args);
+    }) as unknown as PipelineDeps["fetchText"];
+
+    const response = await route(
+      apiRequest("/api/monitor/servers", {
+        method: "POST",
+        body: JSON.stringify({ baseUrl: "http://169.254.169.254" }),
+      }),
+      h.env,
+      h.deps
+    );
+    expect(response.status).toBe(400);
+    expect(called).toBe(false);
+  });
+
+  it("reports an unreachable monitor as 400 instead of 500", async () => {
+    const h = createHarness();
+    h.deps.pipeline.fetchText = (async () => {
+      throw new Error("boom");
+    }) as unknown as PipelineDeps["fetchText"];
+
+    const response = await route(
+      apiRequest("/api/monitor/servers", {
+        method: "POST",
+        body: JSON.stringify({ baseUrl: "https://monitor.example.com" }),
+      }),
+      h.env,
+      h.deps
+    );
+    expect(response.status).toBe(400);
+  });
+});

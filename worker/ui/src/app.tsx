@@ -27,6 +27,7 @@ import type {
   ChainOption,
   ConfigPreview,
   DashboardStats,
+  MonitorServersResponse,
   ParseNodesResponse,
   SourceInput,
   SourceNodesResponse,
@@ -407,6 +408,12 @@ export function App() {
     [client]
   );
 
+  /** 拉取监控实例的服务器列表，供「只监控这些服务器」勾选 */
+  const handlePreviewMonitorServers = React.useCallback(
+    async (input: { baseUrl: string; appPassword?: string }) =>
+      client.send<MonitorServersResponse>("POST", "/api/monitor/servers", input),
+    [client]
+  );
   const handleLoadNodes = React.useCallback(
     async (sourceId: string) =>
       client.get<SourceNodesResponse>(`/api/sources/${encodeURIComponent(sourceId)}/nodes`),
@@ -622,6 +629,7 @@ export function App() {
                 onSave={handleSaveSources}
                 onReorder={handleReorderSources}
                 onParseNodes={handleParseNodes}
+                onPreviewMonitorServers={handlePreviewMonitorServers}
                 onLoadNodes={handleLoadNodes}
               />
             ) : null}
