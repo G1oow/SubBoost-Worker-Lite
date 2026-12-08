@@ -1,4 +1,5 @@
 import { isRenameKey } from "@subboost/core/node-rename-key";
+import { isSubscriptionInfoNodeName } from "@subboost/core/subscription/info-node-name";
 import { REGION_PRESETS, detectNodeRegion } from "@subboost/core/proxy-group-advanced";
 import type { CanvasNodeSummary } from "./types";
 
@@ -159,7 +160,43 @@ export function autoOrderByRegion(nodes: CanvasNodeSummary[]): string[] {
       if (left.rank !== right.rank) return left.rank - right.rank;
       return left.node.name.localeCompare(right.node.name, "zh-Hans-CN");
     })
-    .map((item) => item.node.key);
+    .map((item) => canvasNodeId(item.node));
+}
+
+/**
+ * 画布卡片身份。
+ *
+ * 内容指纹不是唯一标识：监控信息节点（`🇸🇬 SG … ｜ 70G/250G`）的节点体都是
+ * `{type:"direct"}`，一台服务器一条、指纹完全相同。画布若把 `key` 当 React key /
+ * dnd 排序 id / Map 主键，同一监控源的多台服务器只会留下最后一张卡。
+ * 信息节点把名称算进身份，与 `applyNodeOrder` 的排序判重同一套口径；
+ * 普通节点仍直接用指纹，画布顺序与 `config.nodeOrder` 一一对应。
+ */
+export function canvasNodeId(node: { name: string; key: string }): string {
+  const name = node.name.trim();
+  return isSubscriptionInfoNodeName(name) ? `${name}\u0000${node.key}` : node.key;
+}
+
+/**
+ * 画布顺序（展示身份数组）折叠回 `config.nodeOrder`（内容指纹数组）。
+ *
+ * 同一指纹的多张卡片只在第一次出现的位置留一个条目：顺序表本来就只有指纹这一级，
+ * 组内相对顺序由加载顺序决定，拖动其中任意一张即整组移动。
+ */
+export function canvasOrderToKeys(
+  displayOrder: string[],
+  nodes: Array<{ id: string; key: string }>
+): string[] {
+  const keyById = new Map(nodes.map((node) => [node.id, node.key]));
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const id of displayOrder) {
+    const key = keyById.get(id);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(key);
+  }
+  return out;
 }
 
 /**
@@ -170,26 +207,38 @@ export function autoOrderByRegion(nodes: CanvasNodeSummary[]): string[] {
  */
 export function rebuildCanvasOrder(
   current: string[],
-  loadedKeys: string[],
+  loadedNodes: Array<{ id: string; key: string }>,
   savedOrder: string[]
 ): string[] {
-  const loadedSet = new Set(loadedKeys);
+  const idsByKey = new Map<string, string[]>();
+  const loadedIds: string[] = [];
+  for (const node of loadedNodes) {
+    const group = idsByKey.get(node.key);
+    if (group) group.push(node.id);
+    else idsByKey.set(node.key, [node.id]);
+    loadedIds.push(node.id);
+  }
+
+  const loadedSet = new Set(loadedIds);
   const out: string[] = [];
   const seen = new Set<string>();
+  // 一个指纹可能对应多张卡片：整组按加载顺序一起落到该条目所在的位置
   for (const key of savedOrder) {
-    if (!loadedSet.has(key) || seen.has(key)) continue;
-    seen.add(key);
-    out.push(key);
+    for (const id of idsByKey.get(key) ?? []) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+    }
   }
-  for (const key of current) {
-    if (!loadedSet.has(key) || seen.has(key)) continue;
-    seen.add(key);
-    out.push(key);
+  for (const id of current) {
+    if (!loadedSet.has(id) || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
   }
-  for (const key of loadedKeys) {
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(key);
+  for (const id of loadedIds) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
   }
   return out;
 }

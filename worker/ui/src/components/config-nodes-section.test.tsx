@@ -20,6 +20,8 @@ const SUBSCRIPTIONS: SubscriptionDto[] = [
 const KEY_A = "a".repeat(16);
 const KEY_B = "b".repeat(16);
 const KEY_C = "c".repeat(16);
+/** 监控信息节点共用的内容指纹：节点体都是 direct，三台服务器指纹一模一样 */
+const INFO_KEY = "d".repeat(16);
 
 const SELECTION_STORAGE_KEY = "subboost-node-grid-subscriptions";
 
@@ -236,6 +238,29 @@ describe("节点排序画布", () => {
     fireEvent.keyDown(within(item).getByRole("button", { name: /香港 01/ }), { key: "l" });
     expect(within(item).queryByText("锁定")).toBeNull();
     expect(within(item).getByRole("button", { name: /香港 01/ }).getAttribute("aria-disabled")).toBe("false");
+  });
+
+  it("同一指纹的多台监控服务器在画布上是三张卡，排序只写回一个指纹", async () => {
+    // 监控信息节点的节点体都是 {type:"direct"}，一台服务器一个节点、指纹完全相同：
+    // 画布若拿 key 当唯一标识，三台只会剩一张卡（生产环境就是这个现象）
+    const monitorNodes: CanvasNodeSummary[] = [
+      { ...canvasNode(INFO_KEY, "🇸🇬 SG 三网优化 ｜ 69.9G/250G", "m1", "监控源"), infoNode: true },
+      { ...canvasNode(INFO_KEY, "🇭🇰 HK Hkcloudx ｜ 9.4G/1T", "m1", "监控源"), infoNode: true },
+      { ...canvasNode(INFO_KEY, "🇺🇸 US 旧金山 ｜ 1.5G/500G", "m1", "监控源"), infoNode: true },
+    ];
+    const onChange = vi.fn();
+    renderSection({ load: async (id: string) => response(id, monitorNodes), onChange });
+
+    await screen.findByText("🇸🇬 SG 三网优化 ｜ 69.9G/250G");
+    expect(screen.getByText("🇭🇰 HK Hkcloudx ｜ 9.4G/1T")).toBeTruthy();
+    expect(screen.getByText("🇺🇸 US 旧金山 ｜ 1.5G/500G")).toBeTruthy();
+    expect(screen.getAllByRole("listitem")).toHaveLength(3);
+    expect(screen.getByText("已加载 3 个节点")).toBeTruthy();
+
+    // 顺序表只有指纹这一级：三张卡折叠成一个条目
+    fireEvent.click(screen.getByRole("button", { name: "按地区排序" }));
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange.mock.calls[0][0]).toMatchObject({ nodeOrder: [INFO_KEY] });
   });
 
   it("没有订阅时给出空状态而不是空白画布", () => {
