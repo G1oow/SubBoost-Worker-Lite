@@ -302,4 +302,52 @@ describe("configToYaml", () => {
       ["+.z.example.com", "9.9.9.9"],
     ]);
   });
+
+  it("quotes control characters so untrusted node fields cannot break the flow mapping", () => {
+    // 订阅源里的节点字段不可信：CR 曾让整条 proxy 在 flow style 里断成两行，
+    // 产物对所有客户端不可解析（js-yaml 报 missed comma between flow collection entries）
+    const rules = ["DOMAIN,x.example.com,\u000bGroup"];
+    const uuid = "11111111-1111-4111-8111-111111111111";
+    const output = configToYaml({
+      proxies: [
+        {
+          name: "CR",
+          type: "vless",
+          server: "192.0.2.10",
+          port: 443,
+          uuid,
+          servername: "a\rb",
+        },
+        {
+          name: "TAB",
+          type: "vless",
+          server: "192.0.2.11",
+          port: 443,
+          uuid,
+          servername: "a\tb",
+        },
+        {
+          name: "NUL",
+          type: "vless",
+          server: "192.0.2.12",
+          port: 443,
+          uuid,
+          servername: "a\u0000b",
+        },
+      ],
+      "proxy-groups": [],
+      "rule-providers": {},
+      rules,
+    } as unknown as ClashConfig);
+
+    expect(output).toContain('servername: "a\\rb"');
+    expect(output).toContain('servername: "a\\tb"');
+    expect(output).toContain('servername: "a\\x00b"');
+    // 产物里不得残留字面量控制字符，否则下游解析器会整份失败
+    expect(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(output)).toBe(false);
+
+    const parsed = yamlParser.load(output) as ClashConfig;
+    expect(parsed.proxies?.map((proxy) => proxy.servername)).toEqual(["a\rb", "a\tb", "a\u0000b"]);
+    expect(parsed.rules).toEqual(rules);
+  });
 });
