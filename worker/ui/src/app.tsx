@@ -13,7 +13,7 @@ import { SubscriptionsPanel, type SubscriptionUpdatePatch } from "./components/s
 import { DemoBanner } from "./components/demo-banner";
 import { TokenGate } from "./components/token-gate";
 import { clearAdminToken, readAdminToken, writeAdminToken } from "./lib/admin-token";
-import { createApiClient, isTimeoutError } from "./lib/api-client";
+import { createApiClient, getApiErrorStatus, isTimeoutError } from "./lib/api-client";
 import { isAbortError, useLatestRequest } from "./lib/use-latest-request";
 import { watchRefreshCompletion } from "./lib/refresh-watch";
 import {
@@ -83,6 +83,21 @@ function confirmDiscardConfigChanges(): Promise<boolean> {
     cancelText: "留在本页",
     variant: "warning",
   });
+}
+
+/**
+ * 客户端所持记录里最新的 `updatedAt`；空集合返回空串（没有可比较的版本）。
+ *
+ * 写接口带这个值做乐观并发：服务端比对当前存储里的同一值，不一致就回 409，
+ * 两个标签页同时编辑才不会静默丢一次更新。时间戳是 ISO 8601，字典序即时间序。
+ */
+function latestUpdatedAt(items: ReadonlyArray<{ updatedAt?: string }>): string {
+  let latest = "";
+  for (const item of items) {
+    const value = typeof item.updatedAt === "string" ? item.updatedAt : "";
+    if (value > latest) latest = value;
+  }
+  return latest;
 }
 
 const NAV_ITEMS: AppNavItem[] = [
@@ -442,22 +457,48 @@ export function App() {
     }
   }, [handleRefresh]);
 
+  /**
+   * 写接口回 409 表示数据已被其他标签页改过：提示一句并重拉最新状态，
+   * 让用户手里的表单与刚发生的变化对齐。表单内容归弹窗所有，这里不动它。
+   */
+  const handleWriteConflict = (err: unknown): void => {
+    if (getApiErrorStatus(err) !== 409) return;
+    toast({
+      variant: "warning",
+      title: "数据已变化",
+      description: "其他标签页刚刚修改过，已为你重新加载最新数据。",
+    });
+    void loadState().catch(() => {});
+  };
+
   const handleSaveSources = async (sources: SourceInput[]) => {
-    const result = await client.send<SaveSourcesResponse>("PUT", "/api/sources", { sources });
-    // 响应带回最新 sources，以及剔除失效绑定后的 subscriptions：删掉源之后订阅卡片与
-    // 「修改订阅」弹窗立即按现存源显示，不必再等一次整页刷新。仍然不回拉 /api/state
-    // 与 /api/dashboard，一次保存还是 2 个请求。
-    setState((current) =>
-      current
-        ? {
-            ...current,
-            sources: result.sources,
-            subscriptions: result.subscriptions ?? current.subscriptions,
-          }
-        : current
-    );
-    // 保存后只补一轮刷新（节点快照与订阅缓存），一次保存共 2 个请求
-    void autoRefreshAfterSave().catch(() => {});
+    // 乐观并发：带上本地所持源列表里最新的 updatedAt。服务端比对不一致就回 409，
+    // 两个标签页同时编辑才不会让后写的那次静默覆盖别人。空列表没有可比较的版本，不传。
+    const baseUpdatedAt = state ? latestUpdatedAt(state.sources) : "";
+    try {
+      const result = await client.send<SaveSourcesResponse>("PUT", "/api/sources", {
+        sources,
+        ...(baseUpdatedAt ? { baseUpdatedAt } : {}),
+      });
+      // 响应带回最新 sources，以及剔除失效绑定后的 subscriptions：删掉源之后订阅卡片与
+      // 「修改订阅」弹窗立即按现存源显示，不必再等一次整页刷新。仍然不回拉 /api/state
+      // 与 /api/dashboard，一次保存还是 2 个请求。
+      setState((current) =>
+        current
+          ? {
+              ...current,
+              sources: result.sources,
+              subscriptions: result.subscriptions ?? current.subscriptions,
+            }
+          : current
+      );
+      // 保存后只补一轮刷新（节点快照与订阅缓存），一次保存共 2 个请求
+      void autoRefreshAfterSave().catch(() => {});
+    } catch (err) {
+      handleWriteConflict(err);
+      // 继续往上抛：弹窗据此保留用户正在编辑的内容，并展示服务端给的原因
+      throw err;
+    }
   };
 
   const handleReorderSources = async (ids: string[]) => {
@@ -521,21 +562,29 @@ export function App() {
     );
   };
   const handleUpdateSubscription = async (id: string, patch: SubscriptionUpdatePatch) => {
-    const result = await client.send<SubscriptionResponse>(
-      "PATCH",
-      `/api/subscriptions/${encodeURIComponent(id)}`,
-      patch
-    );
-    setState((current) =>
-      current
-        ? {
-            ...current,
-            subscriptions: current.subscriptions.map((item) =>
-              item.id === id ? result.subscription : item
-            ),
-          }
-        : current
-    );
+    // 乐观并发：带上这条订阅的 updatedAt，服务端比对不一致同样回 409
+    const baseUpdatedAt = state?.subscriptions.find((item) => item.id === id)?.updatedAt ?? "";
+    try {
+      const result = await client.send<SubscriptionResponse>(
+        "PATCH",
+        `/api/subscriptions/${encodeURIComponent(id)}`,
+        { ...patch, ...(baseUpdatedAt ? { baseUpdatedAt } : {}) }
+      );
+      setState((current) =>
+        current
+          ? {
+              ...current,
+              subscriptions: current.subscriptions.map((item) =>
+                item.id === id ? result.subscription : item
+              ),
+            }
+          : current
+      );
+    } catch (err) {
+      handleWriteConflict(err);
+      // 继续往上抛：弹窗据此保留用户正在编辑的内容，并展示服务端给的原因
+      throw err;
+    }
   };
 
   const handleRotateSubscription = async (id: string) => {

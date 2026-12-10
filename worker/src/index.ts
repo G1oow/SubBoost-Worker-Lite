@@ -18,6 +18,8 @@ export function buildWorkerDeps(env: Env, overrides: WorkerDeps = {}): RouterDep
     fetchText: overrides.fetchText ?? fetchText,
     now: overrides.now ?? (() => new Date()),
     defaultUserAgent: resolveDefaultUserAgent(env),
+    // 定时刷新也要能记指标：cron 不走 router，缺了这行整条定时刷新都没有点位
+    env,
   };
 
   return { pipeline, now: overrides.now };

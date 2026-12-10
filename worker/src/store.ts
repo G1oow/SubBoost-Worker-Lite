@@ -34,8 +34,28 @@ import {
   type UpdateCheckRecord,
 } from "./types";
 
+/**
+ * token 索引：`tokidx:<sha256(token)>` -> 整条 `StoredSubscription` 的 JSON。
+ *
+ * 以前索引值只存订阅 id，命中后还要再读整张 `meta:subs` 确认 tokenHash 没被轮换，
+ * 订阅拉取的热路径因此固定多一次全表读。记录本身很小（不含节点数据），内联即可；
+ * `meta:subs` 仍是唯一真相，索引只是快路径。
+ */
 export function tokenIndexKey(tokenHash: string): string {
   return `tokidx:${tokenHash}`;
+}
+
+/** 写入与回读之间的等待：KV 没有条件写，只能靠「写后回读」把竞争窗口压小 */
+export const LOCK_SETTLE_MS = 150;
+
+/** 一组记录里最新的 updatedAt；空集合返回空串（没有可比较的版本） */
+export function latestUpdatedAt(items: ReadonlyArray<{ updatedAt?: string }>): string {
+  let latest = "";
+  for (const item of items) {
+    const value = typeof item.updatedAt === "string" ? item.updatedAt : "";
+    if (value > latest) latest = value;
+  }
+  return latest;
 }
 
 /**
@@ -128,8 +148,21 @@ export function reorderByIds<T extends { id: string }>(items: T[], ids: string[]
   return ids.map((id) => byId.get(id)!);
 }
 
-export function createStore(env: Env) {
+/**
+ * `deps.sleep` 只给测试注入瞬时实现用：锁回读前的等待在单测里没有实际意义。
+ */
+export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<void> } = {}) {
   const kv = env.SUBBOOST_KV;
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+
+  /** 把订阅记录整条写进 token 索引（覆盖旧格式的裸 id），详见 `tokenIndexKey` */
+  async function writeTokenIndex(sub: StoredSubscription): Promise<void> {
+    await kv.put(tokenIndexKey(sub.tokenHash), JSON.stringify(sub));
+  }
+
+  async function deleteTokenIndex(tokenHash: string): Promise<void> {
+    await kv.delete(tokenIndexKey(tokenHash));
+  }
 
   async function listStoredSources(): Promise<StoredSource[]> {
     return readJsonArray<StoredSource>(kv, KEY_SOURCES);
@@ -238,9 +271,21 @@ export function createStore(env: Env) {
     return Promise.all(stored.map((item) => toSourceDto(item)));
   }
 
-  async function saveSources(inputs: SourceInput[]): Promise<SourceDto[]> {
+  /**
+   * 整表替换。`options.baseUpdatedAt` 是客户端手里那份列表的版本（最大的 updatedAt）：
+   * 与存储里当前的最大值对不上，说明别的标签页已经改过，直接 409 让前端重拉。
+   *
+   * 比对放在任何写入之前：拒绝时不能留下「保存了一半」的中间状态。
+   */
+  async function saveSources(
+    inputs: SourceInput[],
+    options: { baseUpdatedAt?: string } = {}
+  ): Promise<SourceDto[]> {
     const keys = requireEncryptionKeys(env);
     const existing = await listStoredSources();
+    if (options.baseUpdatedAt !== undefined && options.baseUpdatedAt !== latestUpdatedAt(existing)) {
+      throw new ApiError(409, "CONFLICT", "数据已被其他标签页修改，请刷新后重试");
+    }
     const existingById = new Map(existing.map((item) => [item.id, item]));
     const now = new Date().toISOString();
     const nextIds = new Set<string>();
@@ -286,15 +331,21 @@ export function createStore(env: Env) {
     // 只聚合仍然存在的源。剔空也保持 explicit——绝不退回「全部启用源」，否则用户没
     // 勾选过的源会悄悄进订阅（详见 `SubscriptionSourceMode`）。
     const subs = await listStoredSubscriptions();
-    let bindingsChanged = false;
+    const pruned: StoredSubscription[] = [];
     const nextSubs = subs.map((sub) => {
       if (resolveSourceMode(sub) !== "explicit") return sub;
       const sourceIds = sub.sourceIds.filter((id) => nextIds.has(id));
       if (sourceIds.length === sub.sourceIds.length) return sub;
-      bindingsChanged = true;
-      return { ...sub, sourceIds, sourceMode: "explicit" as SubscriptionSourceMode };
+      const next = { ...sub, sourceIds, sourceMode: "explicit" as SubscriptionSourceMode };
+      pruned.push(next);
+      return next;
     });
-    if (bindingsChanged) await writeSubscriptions(nextSubs);
+    if (pruned.length > 0) {
+      await writeSubscriptions(nextSubs);
+      // 记录内容变了（失效绑定被剔除），内联索引里那份副本也要重写，
+      // 否则 token 热路径会拿着旧绑定生成订阅
+      for (const sub of pruned) await writeTokenIndex(sub);
+    }
     for (const sub of nextSubs) {
       try {
         await kv.delete(cacheKey(sub.id));
@@ -392,7 +443,7 @@ export function createStore(env: Env) {
     };
     subs.push(stored);
     await writeSubscriptions(subs);
-    await kv.put(tokenIndexKey(tokenHash), stored.id);
+    await writeTokenIndex(stored);
     return { dto: await toSubscriptionDto(stored, ""), token };
   }
 
@@ -401,7 +452,7 @@ export function createStore(env: Env) {
     const target = subs.find((item) => item.id === id);
     if (!target) return false;
     await writeSubscriptions(subs.filter((item) => item.id !== id));
-    await kv.delete(tokenIndexKey(target.tokenHash));
+    await deleteTokenIndex(target.tokenHash);
     await kv.delete(cacheKey(id));
     if (target.shortCode) await kv.delete(shortCodeKey(target.shortCode));
     return true;
@@ -433,8 +484,8 @@ export function createStore(env: Env) {
     delete rotated.shortCode;
     subs[index] = rotated;
     await writeSubscriptions(subs);
-    await kv.delete(tokenIndexKey(previous.tokenHash));
-    await kv.put(tokenIndexKey(tokenHash), rotated.id);
+    await deleteTokenIndex(previous.tokenHash);
+    await writeTokenIndex(rotated);
     if (shortCode) await kv.delete(shortCodeKey(shortCode));
     return toSubscriptionDto(rotated, origin);
   }
@@ -442,6 +493,9 @@ export function createStore(env: Env) {
   /**
    * 更新订阅的名称、所含源与所含链。链接与 token 保持不变，
    * 但源/链集合变化会改变生成的 YAML，因此必须清掉该订阅的缓存。
+   *
+   * `options.baseUpdatedAt` 是客户端看到的该订阅 updatedAt：对不上说明别的标签页
+   * 刚改过同一条记录，409 让前端重拉；比对在任何写入之前。
    */
   async function updateSubscription(
     id: string,
@@ -452,14 +506,18 @@ export function createStore(env: Env) {
       chainIds?: string[];
       monitorNodeIds?: string[];
     },
-    origin: string
+    origin: string,
+    options: { baseUpdatedAt?: string } = {}
   ): Promise<SubscriptionDto | null> {
-
     const subs = await listStoredSubscriptions();
     const index = subs.findIndex((item) => item.id === id);
     if (index < 0) return null;
 
     const previous = subs[index];
+    if (options.baseUpdatedAt !== undefined && options.baseUpdatedAt !== previous.updatedAt) {
+      throw new ApiError(409, "CONFLICT", "数据已被其他标签页修改，请刷新后重试");
+    }
+
     // 只传 sourceIds 的老客户端没有模式概念：沿用当前模式，别把 explicit 的空绑定
     // 解释成「全部启用源」——那等于悄悄扩大订阅范围
     const sourceMode = patch.sourceMode ?? resolveSourceMode(previous);
@@ -474,17 +532,36 @@ export function createStore(env: Env) {
     };
     subs[index] = updated;
     await writeSubscriptions(subs);
+    await writeTokenIndex(updated);
     await kv.delete(cacheKey(id));
     return toSubscriptionDto(updated, origin);
   }
 
+  /**
+   * 按 token 找订阅（订阅拉取热路径）。
+   *
+   * 索引里内联了整条记录，命中时只读 1 次 KV；升级前写入的索引值是裸 id，
+   * 退回全表查找，不做数据迁移。索引可能指向已轮换/删除的旧记录，
+   * 所以 `tokenHash` 必须自洽，校验不过一律按未命中处理（`meta:subs` 才是真相）。
+   */
   async function findSubscriptionByToken(token: string): Promise<StoredSubscription | null> {
     const tokenHash = await sha256Hex(token);
-    const id = await kv.get(tokenIndexKey(tokenHash), "text");
-    if (!id) return null;
-    const subs = await listStoredSubscriptions();
-    const target = subs.find((item) => item.id === id && item.tokenHash === tokenHash);
-    return target ?? null;
+    const raw = await kv.get(tokenIndexKey(tokenHash), "text");
+    if (!raw) return null;
+
+    // 升级前写入的索引值是裸 id：退回全表查找，不做数据迁移
+    if (!raw.startsWith("{")) {
+      const subs = await listStoredSubscriptions();
+      return subs.find((item) => item.id === raw && item.tokenHash === tokenHash) ?? null;
+    }
+
+    try {
+      const record = JSON.parse(raw) as StoredSubscription;
+      if (record && record.tokenHash === tokenHash && typeof record.id === "string") return record;
+    } catch {
+      // 索引损坏按未命中处理，下一次写入会重建成新格式
+    }
+    return null;
   }
 
   /**
@@ -519,6 +596,7 @@ export function createStore(env: Env) {
     };
     subs[index] = updated;
     await writeSubscriptions(subs);
+    await writeTokenIndex(updated);
     return toSubscriptionDto(updated, origin);
   }
 
@@ -539,6 +617,7 @@ export function createStore(env: Env) {
     delete updated.shortCode;
     subs[index] = updated;
     await writeSubscriptions(subs);
+    await writeTokenIndex(updated);
     await kv.delete(shortCodeKey(shortCode));
     return toSubscriptionDto(updated, origin);
   }
@@ -576,6 +655,7 @@ export function createStore(env: Env) {
     };
     subs[index] = updated;
     await writeSubscriptions(subs);
+    await writeTokenIndex(updated);
     if (previousCode && previousCode !== code) await kv.delete(shortCodeKey(previousCode));
     return toSubscriptionDto(updated, origin);
   }
@@ -699,11 +779,20 @@ export function createStore(env: Env) {
     await kv.put(KEY_UPDATE_CHECK, JSON.stringify(record), { expirationTtl: TTL_UPDATE_CHECK });
   }
 
+  /**
+   * 抢刷新锁。KV 没有条件写，所以这里是「判空 → 写 → 回读」：
+   * 两个实例可能同时通过判空检查，谁最后写谁生效；等一个短延迟再回读，
+   * 值不是自己就说明被别人覆盖了，按竞争失败返回 false。
+   *
+   * 失败时**不删**锁：那可能是对方刚写进去的合法持有者。
+   * 这是把窗口压小，不是彻底互斥——真正的原子互斥要 Durable Object。
+   */
   async function acquireLock(owner: string): Promise<boolean> {
     const existing = await kv.get(KEY_LOCK, "text");
     if (existing) return false;
     await kv.put(KEY_LOCK, owner, { expirationTtl: TTL_LOCK });
-    return true;
+    await sleep(LOCK_SETTLE_MS);
+    return (await kv.get(KEY_LOCK, "text")) === owner;
   }
 
   async function releaseLock(owner: string): Promise<void> {

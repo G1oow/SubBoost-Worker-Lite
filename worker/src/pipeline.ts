@@ -20,6 +20,7 @@ import type { ProxyChain } from "@subboost/core/types/config";
 import type { ParsedNode } from "@subboost/core/types/node";
 import pkg from "../package.json";
 import { sha256Hex } from "./crypto";
+import { recordMetric } from "./metrics";
 import { refreshSource, sanitizeErrorMessage, type RefreshSourceResult } from "./sources";
 import {
   isSubscriptionInfoNodeName,
@@ -54,6 +55,13 @@ export type PipelineDeps = {
   fetchText: typeof fetchText;
   now: () => Date;
   defaultUserAgent: string;
+  /**
+   * 只用于记指标（`metrics.ts`）的可选环境。
+   *
+   * 不把 `store` 包一层「metrics store」：埋点是旁路，多绕一层反而容易让写操作被顺带包进去。
+   * 可选是因为 cron 与测试会自己拼 `PipelineDeps`，缺它时 `recordMetric` 静默 no-op。
+   */
+  env?: Env;
 };
 
 export type GenerateSubscriptionResult =
@@ -749,6 +757,13 @@ async function recordGenerationError(
   subscriptionId: string,
   err: unknown
 ): Promise<void> {
+  /*
+   * 归到 `generate`：这是本函数唯一的调用点（`getOrGenerateForStored` 里包着
+   * `generateSubscription` 的 catch）能给出的最贴近上下文——上游解析失败在 `refreshSource`
+   * 里已经转成结果对象、不会抛到这里，而 `putCache` 写失败与生成失败在同一个 try 里、
+   * 没有更细的信号可以区分。硬猜 `parse` / `cache` 只会让归因失真，统一记 `generate`。
+   */
+  recordMetric(deps.env, { name: "generation-error", stage: "generate" });
   try {
     const message = sanitizeErrorMessage(err instanceof Error ? err.message : String(err));
     const status = await deps.store.getStatus();
@@ -872,10 +887,11 @@ export async function refreshAll(
 
     const allOk =
       sourceStatuses.every((item) => item.ok) && subscriptionStatuses.every((item) => item.ok);
+    const durationMs = Math.max(0, deps.now().getTime() - startedMs);
     const status: StatusRecord = {
       lastRunAt: startedAt.toISOString(),
       lastTrigger: opts.trigger,
-      durationMs: Math.max(0, deps.now().getTime() - startedMs),
+      durationMs,
       ok: allOk,
       ...(allOk
         ? { lastSuccessAt: startedAt.toISOString() }
@@ -886,14 +902,17 @@ export async function refreshAll(
       subscriptions: subscriptionStatuses,
     };
     await store.putStatus(status);
+    // 收尾才记：只有完整跑完的一轮才有「成功率」含义，中途 skipped（锁被占）不记
+    recordMetric(deps.env, { name: "refresh", trigger: opts.trigger, ok: allOk, durationMs });
     return { status };
   } catch (err) {
     const message = sanitizeErrorMessage(err instanceof Error ? err.message : String(err));
+    const durationMs = Math.max(0, deps.now().getTime() - startedMs);
     try {
       await store.putStatus({
         lastRunAt: startedAt.toISOString(),
         lastTrigger: opts.trigger,
-        durationMs: Math.max(0, deps.now().getTime() - startedMs),
+        durationMs,
         ok: false,
         error: message,
         ...(previous?.lastSuccessAt ? { lastSuccessAt: previous.lastSuccessAt } : {}),
@@ -903,6 +922,8 @@ export async function refreshAll(
     } catch {
       // 状态写入失败不应掩盖原始错误
     }
+    // 失败路径同样落一个点：刷新「静默不再更新」只能靠失败率曲线发现
+    recordMetric(deps.env, { name: "refresh", trigger: opts.trigger, ok: false, durationMs });
     throw err;
   } finally {
     await store.releaseLock(owner);

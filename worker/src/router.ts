@@ -15,6 +15,7 @@ import { ApiError, BODY_LIMITS } from "./errors";
 import { buildApiErrorBody } from "@subboost/server-core/http";
 import { error, json, readJsonBody, withSecurityHeaders, WORKER_DOCUMENT_CSP } from "./http";
 import { logRequest, SLOW_REQUEST_MS } from "./log";
+import { recordMetric } from "./metrics";
 import {
   API_AUTH_FAILURE_POLICY,
   API_RATE_LIMIT_POLICY,
@@ -103,6 +104,8 @@ function buildPipelineDeps(env: Env, overrides: RouterDeps): PipelineDeps {
       fetchText,
       now,
       defaultUserAgent: resolveDefaultUserAgent(env),
+      // 指标只走旁路（见 `metrics.ts`）：这里把 env 带进 deps，让 refreshAll 收尾能记一条 refresh
+      env,
     }
   );
 }
@@ -392,6 +395,20 @@ function requireObjectBody(body: unknown): Record<string, unknown> {
   return body;
 }
 
+/**
+ * 乐观并发用的基线时间戳（客户端读到的版本）。
+ *
+ * 字段缺省时不校验：老客户端与脚本不受影响。但只要传了就必须是非空字符串，
+ * 否则客户端 bug 会被当成「没传」静默忽略，冲突又变回静默覆盖。
+ */
+function readBaseUpdatedAt(body: Record<string, unknown>): string | undefined {
+  if (body.baseUpdatedAt === undefined) return undefined;
+  if (typeof body.baseUpdatedAt !== "string" || body.baseUpdatedAt.length === 0) {
+    throw new ApiError(400, "VALIDATION_ERROR", "baseUpdatedAt 必须是字符串");
+  }
+  return body.baseUpdatedAt;
+}
+
 function rateLimitedResponse(retryAfterSeconds: number): Response {
   return json(buildApiErrorBody("请求过于频繁，请稍后重试", "RATE_LIMITED"), 429, {
     "retry-after": String(retryAfterSeconds),
@@ -496,9 +513,16 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
   } catch (err) {
     // 只有「带了凭据但不对」才算一次猜解：没带 Authorization 的请求（未登录页面、探针、爬虫）
     // 不可能是猜 token，计入锁定只会把同一出口 IP 的正常使用先锁死。
-    if (err instanceof ApiError && err.status === 401 && hasAuthorizationHeader(request)) {
-      const locked = await recordUnauthorizedAttempt(ip, env, now);
-      if (locked) return locked;
+    if (err instanceof ApiError && err.status === 401) {
+      if (!hasAuthorizationHeader(request)) {
+        // 没带凭据 ≠ 猜解：单独一档，和「凭据错误」混在一起会让后者显得比实际更温和
+        recordMetric(env, { name: "auth", result: "unauthenticated" });
+      } else {
+        const locked = await recordUnauthorizedAttempt(ip, env, now);
+        // 「被锁定」与「这一次凭据不对」分开记：前者说明同一 IP 已经在刷，后者说明有人在猜
+        recordMetric(env, { name: "auth", result: locked ? "locked" : "invalid" });
+        if (locked) return locked;
+      }
     }
     throw err;
   }
@@ -564,7 +588,8 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
   if (path === "/api/sources" && method === "PUT") {
     const body = await readJsonBody(request, BODY_LIMITS.sources);
     const inputs = await validateSources(body);
-    const sources = await store.saveSources(inputs);
+    const baseUpdatedAt = readBaseUpdatedAt(requireObjectBody(body));
+    const sources = await store.saveSources(inputs, { baseUpdatedAt });
     // 保存源会把订阅里指向已删除源的绑定一并剔掉（见 store.saveSources），
     // 这里把剔除后的订阅一起回给管理端：否则卡片与「修改订阅」弹窗仍拿着旧的
     // sourceIds，一直提示「还挂着 N 个已被删除的源」，要等整页刷新才消失。
@@ -909,6 +934,7 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
   if (subscriptionIdMatch && method === "PATCH") {
     const id = decodeURIComponent(subscriptionIdMatch[1]);
     const body = requireObjectBody(await readJsonBody(request, BODY_LIMITS.small));
+    const baseUpdatedAt = readBaseUpdatedAt(body);
     const patch: {
       name?: string;
       sourceIds?: string[];
@@ -958,7 +984,7 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
       patch.monitorNodeIds = validateMonitorNodeIds(body.monitorNodeIds);
     }
 
-    const subscription = await store.updateSubscription(id, patch, url.origin);
+    const subscription = await store.updateSubscription(id, patch, url.origin, { baseUpdatedAt });
     if (!subscription) throw new ApiError(404, "NOT_FOUND", "订阅不存在");
     return json({ subscription });
   }
@@ -1059,7 +1085,7 @@ type SubscriptionEntry = {
  * 两种入口只在「怎么找到订阅」上不同，输出与错误处理必须完全一致，
  * 因此把解析动作交给调用方，其他逻辑留在这里。
  */
-async function handleSubscription(request: Request, entry: SubscriptionEntry): Promise<Response> {
+async function handleSubscription(request: Request, env: Env, entry: SubscriptionEntry): Promise<Response> {
   const isHead = request.method.toUpperCase() === "HEAD";
   // 只出密文模式：配了合法公钥且显式打开 AGE_ONLY 才生效；明文 YAML 与分享链接都拒绝
   const encryptedOnly = entry.age.status === "ok" && entry.age.only;
@@ -1127,6 +1153,13 @@ async function handleSubscription(request: Request, entry: SubscriptionEntry): P
     // /sub/* 与 /s/* 的非 200 响应体一律为纯文本，不使用 JSON 错误体
     return textResponse("Internal error", 500, undefined, isHead);
   }
+
+  /*
+   * 埋点只覆盖「真的去查了订阅、并按结果生成了正文」这条路径的结果。
+   * 限流提前返回、`?target=` 深链跳转（只 findStored）、只出密文/公钥未配的前置拒绝
+   * 都在上面已经 return，不进这里——它们要么是噪声，要么根本代表不了订阅拉取的成败。
+   */
+  recordMetric(env, { name: "subscription", result: result.kind });
 
   if (result.kind === "not-found") {
     return textResponse("Not found", 404, undefined, isHead);
@@ -1282,7 +1315,7 @@ async function routeOnce(
       const limited = await enforceSubscriptionRateLimit(request, env, token, now);
       if (limited) return limited;
       const pipelineDeps = buildPipelineDeps(env, deps);
-      return await handleSubscription(request, {
+      return await handleSubscription(request, env, {
         age: resolveAgeConfig(env),
         appName: appName(env),
         format: parseSubscriptionFormat(url.searchParams.get("format")),
@@ -1312,7 +1345,7 @@ async function routeOnce(
       const limited = await enforceSubscriptionRateLimit(request, env, code, now);
       if (limited) return limited;
       const pipelineDeps = buildPipelineDeps(env, deps);
-      return await handleSubscription(request, {
+      return await handleSubscription(request, env, {
         age: resolveAgeConfig(env),
         appName: appName(env),
         format: parseSubscriptionFormat(url.searchParams.get("format")),

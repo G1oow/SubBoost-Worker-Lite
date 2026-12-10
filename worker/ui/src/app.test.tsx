@@ -56,6 +56,12 @@ const SECOND_SOURCE: AppState["sources"][number] = {
   updatedAt: "2026-10-01T00:00:00.000Z",
 };
 
+/** 更新时间更晚的第二个源：保存源时的 `baseUpdatedAt` 必须取这个值（列表里最新的一条） */
+const SECOND_SOURCE_NEWER: AppState["sources"][number] = {
+  ...SECOND_SOURCE,
+  updatedAt: "2026-11-05T00:00:00.000Z",
+};
+
 /** 一条订阅同时挂着两个源：删掉其中一个后，绑定应当只剩另一个 */
 const TWO_SOURCE_STATE: AppState = {
   ...STATE,
@@ -82,11 +88,14 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 /**
  * 按路由返回响应；`saveStatus` / `refreshStatus` 模拟保存或刷新失败，
+ * `saveConflict` / `updateConflict` 模拟乐观并发冲突（409 CONFLICT），
  * `stateFailures` 让 `/api/state` 前 N 次返回 500（模拟冷启动抖动，用来验证重试入口）。
  */
 function stubApi(
   options: {
     saveStatus?: number;
+    saveConflict?: boolean;
+    updateConflict?: boolean;
     refreshStatus?: number;
     refreshError?: boolean;
     state?: AppState;
@@ -96,6 +105,10 @@ function stubApi(
   const state = options.state ?? STATE;
   let stateFailuresLeft = options.stateFailures ?? 0;
   const calls: RecordedCall[] = [];
+  /** 写请求的 body：乐观并发用例要断言 `baseUpdatedAt` 真的发出去了 */
+  const bodies: Array<{ method: string; path: string; body: Record<string, unknown> }> = [];
+  const conflictBody = { error: "数据已被其他标签页修改，请刷新后重试", code: "CONFLICT" };
+
   const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);
     const method = (init?.method ?? "GET").toUpperCase();
@@ -109,9 +122,15 @@ function stubApi(
       return jsonResponse(state);
     }
     if (path === "/api/sources" && method === "PUT") {
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        sources: AppState["sources"];
+        baseUpdatedAt?: string;
+      };
+      bodies.push({ method, path, body });
+      // 与 Worker 一致：别人先写过就 409，且这次不落库
+      if (options.saveConflict) return jsonResponse(conflictBody, 409);
       const status = options.saveStatus ?? 200;
       if (status !== 200) return jsonResponse({ error: "源保存失败" }, status);
-      const body = JSON.parse(String(init?.body ?? "{}")) as { sources: AppState["sources"] };
       // 与 Worker 一致：保存源时剔掉 explicit 订阅里指向已删除源的绑定，并随响应回传
       const alive = new Set(body.sources.map((source) => source.id));
       const subscriptions = state.subscriptions.map((subscription) =>
@@ -120,6 +139,14 @@ function stubApi(
           : subscription
       );
       return jsonResponse({ sources: body.sources, subscriptions });
+    }
+    if (path.startsWith("/api/subscriptions/") && method === "PATCH") {
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      bodies.push({ method, path, body });
+      if (options.updateConflict) return jsonResponse(conflictBody, 409);
+      const id = path.split("/")[3];
+      const target = state.subscriptions.find((item) => item.id === id) ?? state.subscriptions[0];
+      return jsonResponse({ subscription: { ...target, name: String(body.name ?? target.name) } });
     }
     if (path === "/api/refresh" && method === "POST") {
       if (options.refreshError) throw new TypeError("Failed to fetch");
@@ -134,8 +161,13 @@ function stubApi(
   vi.stubGlobal("fetch", fetchImpl);
   return {
     calls,
+    bodies,
     refreshes: () => calls.filter((call) => call.method === "POST" && call.path === "/api/refresh"),
     stateCalls: () => calls.filter((call) => call.path === "/api/state"),
+    /** 保存源的写请求，用例按顺序拿请求体断言 */
+    saves: () => bodies.filter((entry) => entry.method === "PUT" && entry.path === "/api/sources"),
+    /** 修改订阅的写请求 */
+    updates: () => bodies.filter((entry) => entry.method === "PATCH"),
   };
 }
 
@@ -334,5 +366,82 @@ describe("删除源后订阅绑定立即同步", () => {
     expect(
       within(dialog).getByRole("button", { name: /示例源 B/u }).getAttribute("aria-pressed")
     ).toBe("true");
+  });
+});
+
+/**
+ * P1-2 客户端：两个写接口都带 `baseUpdatedAt` 做乐观并发。
+ *
+ * 冲突（409 CONFLICT）不是普通失败：要提示「数据已变化」并重拉一次 `/api/state`，
+ * 同时把正在编辑的弹窗原样留着——用户填的内容不能因为别人先改了一笔就白填。
+ */
+describe("写接口的乐观并发", () => {
+  it("保存源时带上本地源列表里最新的 updatedAt", async () => {
+    const api = stubApi({ state: { ...TWO_SOURCE_STATE, sources: [SOURCE, SECOND_SOURCE_NEWER] } });
+    await saveSourceA();
+    await waitFor(() => expect(api.saves()).toHaveLength(1));
+
+    // 取列表里最大的 updatedAt（ISO 8601 的字典序即时间序），不是第一个源的值
+    expect(api.saves()[0].body.baseUpdatedAt).toBe(SECOND_SOURCE_NEWER.updatedAt);
+  });
+
+  it("保存源撞上 409 时提示「数据已变化」、重拉一次 /api/state，并保留正在编辑的内容", async () => {
+    const api = stubApi({ saveConflict: true });
+    render(
+      <>
+        <App />
+        <Toaster />
+      </>
+    );
+    // 提示栈是模块级状态，前面用例的 toast 可能还挂着：先记下基线，只断言本次没有新增
+    const savedToastsBefore = screen.queryAllByText("已保存源").length;
+    fireEvent.click(await screen.findByRole("button", { name: "编辑 示例源 A" }));
+    const dialog = await screen.findByRole("dialog");
+    const nameInput = within(dialog).getByDisplayValue("示例源 A");
+    fireEvent.change(nameInput, { target: { value: "示例源 A 改名" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
+
+    expect((await screen.findAllByText("数据已变化")).length).toBeGreaterThan(0);
+    // 进入页面拉 1 次 + 冲突后重拉 1 次
+    await waitFor(() => expect(api.stateCalls()).toHaveLength(2));
+
+    // 弹窗没关、草稿没被清空，用户不用重填
+    const stillOpen = await screen.findByRole("dialog");
+    expect(within(stillOpen).getByDisplayValue("示例源 A 改名")).toBeTruthy();
+    // 这次保存没有成功：不该出现成功提示，也不该顺手跑自动刷新
+    expect(screen.queryAllByText("已保存源")).toHaveLength(savedToastsBefore);
+    expect(api.refreshes()).toHaveLength(0);
+  });
+
+  it("修改订阅时带上目标订阅的 updatedAt，409 时同样提示并重拉", async () => {
+    const api = stubApi({ updateConflict: true });
+    render(
+      <>
+        <App />
+        <Toaster />
+      </>
+    );
+    await screen.findByText("示例源 A");
+    fireEvent.click(screen.getAllByRole("tab", { name: /订阅链接/u })[0]);
+    fireEvent.click(await screen.findByRole("button", { name: "修改 默认订阅 的源" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存修改" }));
+
+    await waitFor(() => expect(api.updates()).toHaveLength(1));
+    expect(api.updates()[0].body.baseUpdatedAt).toBe(STATE.subscriptions[0].updatedAt);
+
+    expect((await screen.findAllByText("数据已变化")).length).toBeGreaterThan(0);
+    await waitFor(() => expect(api.stateCalls()).toHaveLength(2));
+    expect(screen.queryAllByText("已更新订阅")).toHaveLength(0);
+  });
+
+  it("保存失败的其它错误保持原提示，不当成冲突", async () => {
+    const api = stubApi({ saveStatus: 400 });
+    const dialog = await saveSourceA();
+
+    expect(await within(dialog).findByRole("alert")).toBeTruthy();
+    expect(screen.queryAllByText("数据已变化")).toHaveLength(0);
+    // 只有进入页面的那一次 /api/state，没有多余的冲突重拉
+    expect(api.stateCalls()).toHaveLength(1);
   });
 });

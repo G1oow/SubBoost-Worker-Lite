@@ -56,6 +56,21 @@ export function isTimeoutError(error: unknown): boolean {
   );
 }
 
+/**
+ * 带 HTTP 状态码的错误。
+ *
+ * 写接口用 409 表达「别人先改了」（乐观并发冲突），调用方必须能稳定区分它，
+ * 而不是靠匹配中文文案——文案随时会改，状态码不会。
+ */
+export type ApiHttpError = Error & { status: number; code?: string };
+
+/** 取错误上的 HTTP 状态码；取消、超时、网络错误等非 `ApiHttpError` 返回 `null` */
+export function getApiErrorStatus(error: unknown): number | null {
+  if (typeof error !== "object" || error === null) return null;
+  const status = (error as { status?: unknown }).status;
+  return typeof status === "number" ? status : null;
+}
+
 function createAbortError(): Error {
   const error = new Error("请求已取消");
   error.name = "AbortError";
@@ -68,6 +83,25 @@ function createTimeoutError(timeoutMs: number): Error {
   const error = new Error(`请求超时（${seconds} 秒），请检查网络后重试`);
   error.name = "TimeoutError";
   return error;
+}
+
+/**
+ * 从响应体里取错误码：`code` 是现有契约，`__code` 留给包装层（演示后端、代理页）。
+ * 拿不到就不设——状态码本身已经足够区分冲突类错误。
+ */
+function readApiErrorCode(bodyText: string): string | undefined {
+  if (!bodyText) return undefined;
+  try {
+    const data = JSON.parse(bodyText) as unknown;
+    if (typeof data !== "object" || data === null) return undefined;
+    const record = data as { code?: unknown; __code?: unknown };
+    for (const candidate of [record.code, record.__code]) {
+      if (typeof candidate === "string" && candidate) return candidate;
+    }
+  } catch {
+    // 非 JSON（代理页、错误页）：没有错误码可用，只带状态码
+  }
+  return undefined;
 }
 
 export function createApiClient(options: ApiClientOptions): ApiClient {
@@ -134,7 +168,15 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
 
       if (!response.ok) {
         if (response.status === 401) options.onUnauthorized();
-        throw new Error(await readApiErrorMessage(response, "请求失败"));
+        // 读错误消息会把 body 消耗掉，先克隆一份留给错误码解析
+        const bodyText = await response.clone().text().catch(() => "");
+        const error: ApiHttpError = Object.assign(
+          new Error(await readApiErrorMessage(response, "请求失败")),
+          { status: response.status }
+        );
+        const code = readApiErrorCode(bodyText);
+        if (code) error.code = code;
+        throw error;
       }
 
       if (response.status === 204) return undefined as T;

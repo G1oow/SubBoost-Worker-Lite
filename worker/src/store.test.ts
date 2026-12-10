@@ -1,8 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { buildDefaultUserConfig } from "@subboost/core/config/defaults";
-import { cacheKey, createStore, shortCodeKey, snapshotKey, tokenIndexKey } from "./store";
+import { sha256Hex } from "./crypto";
+import { cacheKey, createStore, latestUpdatedAt, LOCK_SETTLE_MS, shortCodeKey, snapshotKey, tokenIndexKey } from "./store";
 import { MemoryKV } from "./test-utils/memory-kv";
-import { KEY_SOURCES, TTL_CACHE, TTL_LOCK, TTL_SNAPSHOT, type SnapshotRecord } from "./types";
+import {
+  KEY_LOCK,
+  KEY_SOURCES,
+  KEY_SUBS,
+  TTL_CACHE,
+  TTL_LOCK,
+  TTL_SNAPSHOT,
+  type SnapshotRecord,
+  type StoredSubscription,
+} from "./types";
 
 const ENCRYPTION_KEY = "unit-test-encryption-key-0123456789";
 
@@ -522,5 +532,261 @@ describe("createStore 源绑定方式", () => {
     const updated = await store.updateSubscription(dto.id, { sourceMode: "all" }, "https://worker.example.com");
     expect(updated?.sourceMode).toBe("all");
     expect(updated?.sourceIds).toEqual([]);
+  });
+});
+
+/** 读出 `meta:subs` 里的订阅记录（唯一真相） */
+function storedSubscriptions(kv: MemoryKV): StoredSubscription[] {
+  return JSON.parse(kv.raw(KEY_SUBS) as string) as StoredSubscription[];
+}
+
+/** 内联索引里的整条记录必须与 `meta:subs` 里的同一条逐字段一致 */
+function expectIndexMatchesRecords(kv: MemoryKV): void {
+  const subs = storedSubscriptions(kv);
+  expect(subs.length).toBeGreaterThan(0);
+  for (const sub of subs) {
+    const raw = kv.raw(tokenIndexKey(sub.tokenHash));
+    expect(raw, `缺少索引：${sub.id}`).toBeTruthy();
+    expect(JSON.parse(raw as string)).toEqual(sub);
+  }
+}
+
+describe("createStore token 索引内联", () => {
+  let kv: MemoryKV;
+  let store: ReturnType<typeof createStore>;
+
+  beforeEach(() => {
+    const created = createEnv();
+    kv = created.kv;
+    store = createStore(created.env);
+  });
+
+  it("命中时只读 1 次 KV，不再读整张 meta:subs", async () => {
+    const { dto, token } = await store.createSubscription({ name: "s", sourceIds: [] });
+
+    const before = kv.operationCount;
+    const found = await store.findSubscriptionByToken(token);
+
+    expect(found?.id).toBe(dto.id);
+    expect(kv.operationCount - before).toBe(1);
+  });
+
+  it("旧格式（裸 id）索引仍能命中，tokenHash 对不上则按未命中处理", async () => {
+    const { dto, token } = await store.createSubscription({ name: "s", sourceIds: [] });
+    const tokenHash = await sha256Hex(token);
+
+    // 升级前的索引值是裸 id：退回全表查找
+    await kv.put(tokenIndexKey(tokenHash), dto.id);
+    await expect(store.findSubscriptionByToken(token)).resolves.toMatchObject({ id: dto.id });
+
+    // 裸 id 指向不存在的记录
+    await kv.put(tokenIndexKey(tokenHash), "missing-id");
+    await expect(store.findSubscriptionByToken(token)).resolves.toBeNull();
+
+    // 内联格式必须 tokenHash 自洽：索引可能指向已轮换的旧记录
+    const [record] = storedSubscriptions(kv);
+    await kv.put(tokenIndexKey(tokenHash), JSON.stringify({ ...record, tokenHash: "stale-hash" }));
+    await expect(store.findSubscriptionByToken(token)).resolves.toBeNull();
+
+    // 索引损坏同样只是未命中，不抛错
+    await kv.put(tokenIndexKey(tokenHash), "{\"broken\":");
+    await expect(store.findSubscriptionByToken(token)).resolves.toBeNull();
+  });
+
+  it("改绑源、轮换 token、增删改短链之后索引与 meta:subs 一致", async () => {
+    const [source] = await store.saveSources([
+      { name: "a", kind: "manual", manualText: "ss://a" },
+    ]);
+    const { dto } = await store.createSubscription({ name: "s", sourceIds: [source.id] });
+    const origin = "https://worker.example.com";
+    expectIndexMatchesRecords(kv);
+
+    await store.updateSubscription(dto.id, { name: "s2" }, origin);
+    expectIndexMatchesRecords(kv);
+
+    const linked = await store.createShortLink(dto.id, origin);
+    const code = (linked?.shortLink as string).split("/s/").pop() as string;
+    expect(storedSubscriptions(kv)[0].shortCode).toBe(code);
+    expectIndexMatchesRecords(kv);
+
+    await store.revokeShortLink(dto.id, origin);
+    expect(storedSubscriptions(kv)[0].shortCode).toBeUndefined();
+    expectIndexMatchesRecords(kv);
+
+    await store.rotateShortLink(dto.id, origin);
+    expectIndexMatchesRecords(kv);
+
+    await store.rotateSubscriptionToken(dto.id, origin);
+    expect(storedSubscriptions(kv)[0].shortCode).toBeUndefined();
+    expectIndexMatchesRecords(kv);
+  });
+
+  it("删源剔除订阅绑定之后索引跟着重写", async () => {
+    const sources = await store.saveSources([
+      { name: "a", kind: "manual", manualText: "ss://a" },
+      { name: "b", kind: "manual", manualText: "ss://b" },
+    ]);
+    await store.createSubscription({ name: "s", sourceIds: sources.map((item) => item.id) });
+
+    await store.saveSources([{ id: sources[1].id, name: "b", kind: "manual", manualText: "ss://b" }]);
+
+    expect(storedSubscriptions(kv)[0].sourceIds).toEqual([sources[1].id]);
+    expectIndexMatchesRecords(kv);
+  });
+
+  it("reorderSubscriptions 不重写索引", async () => {
+    const first = await store.createSubscription({ name: "a", sourceIds: [] });
+    const second = await store.createSubscription({ name: "b", sourceIds: [] });
+    // 按 id 记索引原文：排序会改 meta:subs 的顺序，比较时不能依赖数组顺序
+    const indexOf = () =>
+      new Map(storedSubscriptions(kv).map((sub) => [sub.id, kv.raw(tokenIndexKey(sub.tokenHash))]));
+    const indexBefore = indexOf();
+
+    const before = kv.operationCount;
+    await store.reorderSubscriptions([second.dto.id, first.dto.id], "https://worker.example.com");
+
+    // 只有「读整表 + 写整表」两次操作，没有多余的索引写入
+    expect(kv.operationCount - before).toBe(2);
+    expect(indexOf()).toEqual(indexBefore);
+  });
+
+  it("deleteSubscription 之后旧 token 立刻查不到", async () => {
+    const { dto, token } = await store.createSubscription({ name: "s", sourceIds: [] });
+    const tokenHash = storedSubscriptions(kv)[0].tokenHash;
+
+    await expect(store.deleteSubscription(dto.id)).resolves.toBe(true);
+
+    expect(kv.raw(tokenIndexKey(tokenHash))).toBeUndefined();
+    await expect(store.findSubscriptionByToken(token)).resolves.toBeNull();
+  });
+});
+
+describe("latestUpdatedAt", () => {
+  it("空集合返回空串，多值取最大", () => {
+    expect(latestUpdatedAt([])).toBe("");
+    expect(
+      latestUpdatedAt([
+        { updatedAt: "2026-01-01T00:00:00.000Z" },
+        { updatedAt: "2026-05-01T00:00:00.000Z" },
+        { updatedAt: "2026-02-01T00:00:00.000Z" },
+      ])
+    ).toBe("2026-05-01T00:00:00.000Z");
+    // 缺 updatedAt 的条目不参与比较
+    expect(latestUpdatedAt([{}, { updatedAt: "2026-01-01T00:00:00.000Z" }])).toBe(
+      "2026-01-01T00:00:00.000Z"
+    );
+  });
+});
+
+describe("createStore 写接口乐观并发（baseUpdatedAt）", () => {
+  let kv: MemoryKV;
+  let store: ReturnType<typeof createStore>;
+  const STALE = "2026-01-01T00:00:00.000Z";
+  const CONFLICT = { status: 409, code: "CONFLICT" };
+
+  beforeEach(() => {
+    const created = createEnv();
+    kv = created.kv;
+    store = createStore(created.env);
+  });
+
+  it("saveSources：过期 baseUpdatedAt → 409 且不写入", async () => {
+    const [source] = await store.saveSources([
+      { name: "a", kind: "manual", manualText: "ss://a" },
+    ]);
+    const before = kv.raw(KEY_SOURCES);
+
+    await expect(
+      store.saveSources([{ id: source.id, name: "a2", kind: "manual", manualText: "ss://a2" }], {
+        baseUpdatedAt: STALE,
+      })
+    ).rejects.toMatchObject(CONFLICT);
+
+    expect(kv.raw(KEY_SOURCES)).toBe(before);
+  });
+
+  it("saveSources：与当前最大值相等则成功，不传也成功", async () => {
+    const [source] = await store.saveSources([
+      { name: "a", kind: "manual", manualText: "ss://a" },
+    ]);
+    const current = latestUpdatedAt(await store.listStoredSources());
+
+    const [saved] = await store.saveSources(
+      [{ id: source.id, name: "a2", kind: "manual", manualText: "ss://a2" }],
+      { baseUpdatedAt: current }
+    );
+    expect(saved.name).toBe("a2");
+
+    const [again] = await store.saveSources([
+      { id: source.id, name: "a3", kind: "manual", manualText: "ss://a3" },
+    ]);
+    expect(again.name).toBe("a3");
+  });
+
+  it("updateSubscription：过期 baseUpdatedAt → 409 且记录与索引都没变", async () => {
+    const { dto } = await store.createSubscription({ name: "s", sourceIds: [] });
+    const subsBefore = kv.raw(KEY_SUBS);
+    const indexBefore = storedSubscriptions(kv).map((sub) => kv.raw(tokenIndexKey(sub.tokenHash)));
+
+    await expect(
+      store.updateSubscription(dto.id, { name: "changed" }, "https://worker.example.com", {
+        baseUpdatedAt: STALE,
+      })
+    ).rejects.toMatchObject(CONFLICT);
+
+    expect(kv.raw(KEY_SUBS)).toBe(subsBefore);
+    expect(storedSubscriptions(kv).map((sub) => kv.raw(tokenIndexKey(sub.tokenHash)))).toEqual(indexBefore);
+  });
+
+  it("updateSubscription：与当前 updatedAt 相等则成功，不传也成功", async () => {
+    const { dto } = await store.createSubscription({ name: "s", sourceIds: [] });
+    const current = storedSubscriptions(kv)[0].updatedAt;
+
+    const updated = await store.updateSubscription(dto.id, { name: "s2" }, "https://worker.example.com", {
+      baseUpdatedAt: current,
+    });
+    expect(updated?.name).toBe("s2");
+
+    await expect(
+      store.updateSubscription(dto.id, { name: "s3" }, "https://worker.example.com")
+    ).resolves.toMatchObject({ name: "s3" });
+  });
+});
+
+describe("createStore acquireLock 回读校验", () => {
+  let kv: MemoryKV;
+  let env: Env;
+
+  beforeEach(() => {
+    const created = createEnv();
+    kv = created.kv;
+    env = created.env;
+  });
+
+  it("无竞争：返回 true，锁值是自己的 owner", async () => {
+    const sleeps: number[] = [];
+    const store = createStore(env, {
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+
+    await expect(store.acquireLock("owner-a")).resolves.toBe(true);
+
+    expect(kv.raw(KEY_LOCK)).toBe("owner-a");
+    expect(sleeps).toEqual([LOCK_SETTLE_MS]);
+  });
+
+  it("竞争：等待期间被别人覆盖 → 返回 false 且不删对方的值", async () => {
+    const store = createStore(env, {
+      sleep: async () => {
+        // 模拟另一个实例在「判空之后、回读之前」写入了自己的 owner
+        await kv.put(KEY_LOCK, "owner-b");
+      },
+    });
+
+    await expect(store.acquireLock("owner-a")).resolves.toBe(false);
+
+    expect(kv.raw(KEY_LOCK)).toBe("owner-b");
   });
 });
