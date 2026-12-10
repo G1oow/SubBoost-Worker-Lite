@@ -1,6 +1,7 @@
 import * as React from "react";
 import { Activity, LayoutDashboard, Layers, Link2, LoaderCircle, Settings } from "lucide-react";
 import { Icon } from "@subboost/ui/components/ui/icon";
+import { Button } from "@subboost/ui/components/ui/button";
 import { ConfirmDialogHost, confirmDialog } from "@subboost/ui/components/ui/confirm-dialog";
 import { useToast } from "@subboost/ui/components/ui/toaster";
 import { AppShell, type AppNavItem } from "./components/app-shell";
@@ -12,8 +13,9 @@ import { SubscriptionsPanel, type SubscriptionUpdatePatch } from "./components/s
 import { DemoBanner } from "./components/demo-banner";
 import { TokenGate } from "./components/token-gate";
 import { clearAdminToken, readAdminToken, writeAdminToken } from "./lib/admin-token";
-import { createApiClient } from "./lib/api-client";
+import { createApiClient, isTimeoutError } from "./lib/api-client";
 import { isAbortError, useLatestRequest } from "./lib/use-latest-request";
+import { watchRefreshCompletion } from "./lib/refresh-watch";
 import {
   DEFAULT_CONFIG_SECTION,
   formatAppHash,
@@ -48,6 +50,12 @@ import { runPageTransition } from "./lib/view-transition";
 // 构建期常量（由 vite.config.ts 的 define 注入）。写成模块内的本地常量而
 // 不是跨文件导入，正式构建才能把它折叠成 false，进而摇掉演示分支与它的 chunk。
 const DEMO_MODE: boolean = __SUBBOOST_DEMO__;
+
+/**
+ * 刷新请求单独用更长的超时：服务端预算是 12 分钟，用默认的 20 秒必然假失败。
+ * 真超时也不报错，转成轮询 `/api/state` 等这一轮结束（见 `lib/refresh-watch.ts`）。
+ */
+const REFRESH_REQUEST_TIMEOUT_MS = 120_000;
 
 type SubscriptionResponse = { subscription: AppState["subscriptions"][number] };
 /** `PUT /api/sources` 的响应：带回剔除失效绑定后的订阅，管理端据此立即更新卡片 */
@@ -325,6 +333,54 @@ export function App() {
   };
 
   /**
+   * 刷新请求超时或撞上服务端的刷新锁时，转成轮询 `/api/state` 等这一轮结束。
+   *
+   * 超时**不等于**失败：服务端预算是 12 分钟，锁还在就说明那一轮还在跑。
+   * 以前这里直接 toast「刷新失败」，用户重试又拿到「刷新进行中」，两条提示互相打脸。
+   * 现在改为等结束后按最终 `status.ok` 给结论。
+   */
+  const watchRefresh = React.useCallback(
+    async (options?: { automatic?: boolean }): Promise<void> => {
+      const result = await watchRefreshCompletion({
+        poll: () => client.get<AppState>("/api/state"),
+        // 老版本 Worker 不返回该字段：undefined 按 false 处理，一次轮询就收敛
+        isRunning: (next) => next.refreshInProgress === true,
+        onState: (next) => setState(next),
+      });
+
+      if (!result.state) {
+        // 一次都没读到：既不能断言成功也不能断言失败，如实说明即可
+        toast({
+          variant: "warning",
+          title: "暂时读不到刷新结果",
+          description: "状态接口连续失败，稍后回到本页会看到最终结果。",
+        });
+        return;
+      }
+      if (result.timedOut) {
+        toast({
+          variant: "warning",
+          title: "刷新仍在后台进行",
+          description: "等待超过 10 分钟仍未结束，稍后回到本页可看到最终结果。",
+        });
+        return;
+      }
+      if (result.state.status?.ok === false) {
+        toast({
+          variant: "destructive",
+          title: options?.automatic ? "自动刷新失败" : "刷新失败",
+          description: result.state.status.error ?? "刷新未成功，请到「刷新状态」页查看明细。",
+        });
+        return;
+      }
+      // 刷新会改变仪表板的节点与告警聚合：数据版本 +1，仪表板页跟着重拉一次
+      setDataVersion((current) => current + 1);
+      toast({ variant: "success", title: options?.automatic ? "已自动刷新" : "刷新完成" });
+    },
+    [client, toast]
+  );
+
+  /**
    * 跑一轮刷新：抓取/解析全部启用的源，并重新生成订阅缓存。
    * `automatic` 只影响提示文案——自动刷新是保存后的收尾动作，不该读起来像用户手动点了一次。
    * 失败在本函数内 toast：调用方多数是 fire-and-forget，不能让 Promise 拒绝漏到全局。
@@ -333,7 +389,9 @@ export function App() {
     async (options?: { automatic?: boolean }): Promise<void> => {
       setRefreshing(true);
       try {
-        const result = await client.send<StatusResponse>("POST", "/api/refresh");
+        const result = await client.send<StatusResponse>("POST", "/api/refresh", undefined, {
+          timeoutMs: REFRESH_REQUEST_TIMEOUT_MS,
+        });
         setState((current) => (current ? { ...current, status: result.status } : current));
         // 刷新会改变仪表板的节点与告警聚合：数据版本 +1，仪表板页跟着重拉一次
         setDataVersion((current) => current + 1);
@@ -341,17 +399,27 @@ export function App() {
       } catch (err) {
         if (isAbortError(err)) return;
         const message = err instanceof Error ? err.message : "刷新失败";
-        const inProgress = message.includes("刷新进行中");
+        // 超时与「刷新进行中」都不是失败：服务端那一轮还在跑，转轮询等它结束
+        if (isTimeoutError(err) || message.includes("刷新进行中")) {
+          toast({
+            variant: "warning",
+            title: "刷新仍在后台进行",
+            description: "完成后会自动更新，可继续其它操作。",
+          });
+          // refreshing 在整段期间保持 true，避免用户重复点击再撞一次锁
+          await watchRefresh(options);
+          return;
+        }
         toast({
-          variant: inProgress ? "warning" : "destructive",
-          title: inProgress ? "刷新进行中" : options?.automatic ? "自动刷新失败" : "刷新失败",
-          description: inProgress ? "上一轮刷新还没结束，稍后再保存一次即可补上。" : message,
+          variant: "destructive",
+          title: options?.automatic ? "自动刷新失败" : "刷新失败",
+          description: message,
         });
       } finally {
         setRefreshing(false);
       }
     },
-    [client, toast]
+    [client, toast, watchRefresh]
   );
 
   /**
@@ -676,8 +744,13 @@ export function App() {
             ) : null}
           </>
         ) : (
+          // state 为 null 且不在加载中：多半是首次 /api/state 失败（网络抖动、冷启动）。
+          // loadState 是幂等的，直接给一个重试入口，别把用户留在死胡同里。
           <div className="py-24 text-center text-fg-45">
-            {DEMO_MODE ? "演示数据加载失败，请刷新重试。" : "加载失败，请重新输入 token。"}
+            <p>{DEMO_MODE ? "演示数据加载失败，请刷新重试。" : "加载失败，请重新输入 token。"}</p>
+            <Button variant="secondary" className="mt-4" onClick={() => void loadState().catch(() => {})}>
+              重试
+            </Button>
           </div>
         )}
       </AppShell>

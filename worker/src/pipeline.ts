@@ -18,6 +18,7 @@ import { buildV2rayNInnerSubscription } from "@subboost/core/subscription/v2rayn
 import type { SubscriptionResponseInfo } from "@subboost/core/subscription/subscription-response-info";
 import type { ProxyChain } from "@subboost/core/types/config";
 import type { ParsedNode } from "@subboost/core/types/node";
+import pkg from "../package.json";
 import { sha256Hex } from "./crypto";
 import { refreshSource, sanitizeErrorMessage, type RefreshSourceResult } from "./sources";
 import {
@@ -70,11 +71,13 @@ export type GetOrGenerateResult =
   | { kind: "no-nodes" };
 
 /**
- * 生成行为的缓存版本。
+ * 缓存记录的**结构/语义**版本，需要人工判断。
  *
- * 订阅 YAML 的缓存新鲜度只由哈希决定（哈希一致就直接复用旧产物），所以生成逻辑
- * 本身变化时不会自动失效：升级部署后客户端仍会拿到旧 YAML，表现为「代码改了，
- * 输出的配置没变」。生成结果有任何可见变化都把这个版本 +1。
+ * 订阅 YAML 的缓存新鲜度只由哈希决定（哈希一致就直接复用旧产物），所以缓存记录
+ * 本身变化时不会自动失效：升级部署后客户端仍会拿到旧记录，表现为「代码改了，
+ * 输出的配置没变」。与 `GENERATOR_VERSION` 的分工：那个跟着部署版本自动走，
+ * 负责「生成逻辑变了」这类每次改动都会发生的事；这个只负责「记录结构/字段语义变了」，
+ * 由人工判断，用来兜底同版本内重写生成逻辑的补丁。两者都进哈希，不要删掉任何一个。
  * 4：缓存记录里多了 `shareLinks`（`?format=b64` 的正文），旧记录缺这个字段必须重算。
  * 5：多了 `v2raynLinks`（`?format=v2rayn` 的正文），同样必须重算。
  * 6：跨源合并对信息节点改用「名称 + 内容」去重，并接入监控源（`kind: "monitor"`）；
@@ -85,8 +88,34 @@ export type GetOrGenerateResult =
  */
 export const GENERATOR_CACHE_VERSION = 7;
 
-export async function computeConfigHash(config: Record<string, unknown>): Promise<string> {
-  return sha256Hex(stableJsonStringify({ generator: GENERATOR_CACHE_VERSION, config }));
+/**
+ * 生成器的部署版本，直接取 `worker/package.json` 的 `version`。
+ *
+ * 生成逻辑几乎每次改动都会动，靠人记得 bump 常量不可靠——漏 bump 的表现是
+ * 「代码改了、客户端还拿旧 YAML」，排查成本极高。仓库规范本来就要求每次改动都升
+ * 版本号，这里直接复用它，让「部署即失效」。
+ *
+ * 不要改回手写字面量：版本号一旦与部署脱钩，这个机制就退化回手工常量。
+ */
+export const GENERATOR_VERSION: string = pkg.version;
+
+/**
+ * 配置级哈希：配置 + 生成器版本。
+ *
+ * `generatorVersion` 进哈希是「部署即失效」的关键：生成逻辑改了但哈希不变时，
+ * 客户端会一直拿到旧产物。默认取部署版本，只有测试才需要显式覆盖。
+ */
+export async function computeConfigHash(
+  config: Record<string, unknown>,
+  generatorVersion: string = GENERATOR_VERSION
+): Promise<string> {
+  return sha256Hex(
+    stableJsonStringify({
+      generator: GENERATOR_CACHE_VERSION,
+      generatorVersion,
+      config,
+    })
+  );
 }
 
 /**
@@ -100,17 +129,22 @@ export async function computeConfigHash(config: Record<string, unknown>): Promis
  *
  * `monitorDigest` 同理：监控源的内容只随上游流量变化，配置本身一个字都不改。
  * 不把它算进哈希，定时刷新拉到新流量后客户端会一直拿到第一次生成的旧数字。
+ *
+ * `generatorVersion` 是部署版本（默认 `GENERATOR_VERSION`）：部署一次就换一次哈希，
+ * 不需要任何人记得 bump 常量。只有测试才显式传值。
  */
 export async function computeSubscriptionCacheHash(
   config: Record<string, unknown>,
   sub: Pick<StoredSubscription, "sourceIds" | "chainIds"> & {
     sourceMode?: SubscriptionSourceMode;
   },
-  monitorDigest = ""
+  monitorDigest = "",
+  generatorVersion: string = GENERATOR_VERSION
 ): Promise<string> {
   return sha256Hex(
     stableJsonStringify({
       generator: GENERATOR_CACHE_VERSION,
+      generatorVersion,
       config,
       sourceMode: resolveSourceMode(sub),
       sourceIds: [...(sub.sourceIds ?? [])].sort(),
@@ -739,6 +773,15 @@ async function recordGenerationError(
   }
 }
 
+/**
+ * 单次抓取的超时上限：即使整轮刷新还剩很多预算，也不让一个慢源吃掉全部时间。
+ * 取与按需生成同量级的值，保证「一轮刷新里单个源最多占 20 秒」。
+ *
+ * 没有这个上限时，剩余预算（最坏 12 分钟）会被原样塞进一次抓取，
+ * 第一个慢源就能把整轮拖到软截止之后，后面的源全部拿不到机会。
+ */
+export const REFRESH_FETCH_TIMEOUT_CEILING_MS = ON_DEMAND_SOFT_DEADLINE_MS;
+
 export async function refreshAll(
   deps: PipelineDeps,
   opts: { trigger: "cron" | "manual" }
@@ -763,14 +806,25 @@ export async function refreshAll(
       REFRESH_CONCURRENCY,
       enabled,
       async (source): Promise<RefreshSourceResult> => {
-        if (deps.now().getTime() > deadline) {
+        const remainingMs = deadline - deps.now().getTime();
+        // 预算耗尽就完全不发起抓取：软截止只能在「开始下一个源」时生效，
+        // 放行一次完整抓取等于让这一轮继续穿透预算
+        if (remainingMs <= 0) {
           return { ok: false, error: "deadline-exceeded" };
         }
-        const result = await refreshSource(source, {
-          fetchText: deps.fetchText,
-          defaultUserAgent: deps.defaultUserAgent,
-          now: deps.now,
-        });
+        const result = await refreshSource(
+          source,
+          {
+            fetchText: deps.fetchText,
+            defaultUserAgent: deps.defaultUserAgent,
+            now: deps.now,
+          },
+          {
+            // 剩余预算与单源上限取小：重试会成倍消耗预算，这里只允许一次尝试
+            timeoutMs: Math.min(remainingMs, REFRESH_FETCH_TIMEOUT_CEILING_MS),
+            maxRetries: 0,
+          }
+        );
         if (result.ok) {
           try {
             await store.putSnapshot(result.snapshot);

@@ -2,9 +2,11 @@ import { readApiErrorMessage } from "@subboost/ui/lib/utils";
 
 export type ApiMethod = "GET" | "PUT" | "POST" | "PATCH" | "DELETE";
 
-/** 单次请求的可选项：`signal` 用于组件卸载/切换请求时取消 */
+/** 单次请求的可选项：`signal` 用于组件卸载/切换请求时取消，`timeoutMs` 覆盖本次请求的超时 */
 export type ApiRequestOptions = {
   signal?: AbortSignal;
+  /** 本次请求的超时（毫秒）；不传则用客户端的默认值 */
+  timeoutMs?: number;
 };
 
 export type ApiClient = {
@@ -39,6 +41,21 @@ export function isAbortError(error: unknown): boolean {
   );
 }
 
+/**
+ * 判断是否为超时错误。
+ *
+ * 超时与「真的失败」在处理上完全不同：刷新请求超时说明服务端那一轮还在跑（锁还在），
+ * 应该转成轮询而不是报失败。以前调用方只能靠匹配中文文案区分，这里给一个稳定判据。
+ */
+export function isTimeoutError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "name" in error &&
+    (error as { name?: unknown }).name === "TimeoutError"
+  );
+}
+
 function createAbortError(): Error {
   const error = new Error("请求已取消");
   error.name = "AbortError";
@@ -48,12 +65,14 @@ function createAbortError(): Error {
 /** 超时文案按秒向上取整，20s 显示「20 秒」，短测试值也不会出现 0 秒 */
 function createTimeoutError(timeoutMs: number): Error {
   const seconds = Math.max(1, Math.ceil(timeoutMs / 1000));
-  return new Error(`请求超时（${seconds} 秒），请检查网络后重试`);
+  const error = new Error(`请求超时（${seconds} 秒），请检查网络后重试`);
+  error.name = "TimeoutError";
+  return error;
 }
 
 export function createApiClient(options: ApiClientOptions): ApiClient {
   const fetchImpl = options.fetchImpl ?? fetch;
-  const timeoutMs = options.timeoutMs ?? DEFAULT_API_TIMEOUT_MS;
+  const defaultTimeoutMs = options.timeoutMs ?? DEFAULT_API_TIMEOUT_MS;
 
   async function request<T>(
     method: string,
@@ -86,6 +105,9 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       throw createAbortError();
     }
 
+    // 超时按「本次请求」取值：刷新请求单独放宽到 120 秒，其余请求仍走默认值。
+    // 计时器必须用这个值，用闭包外的默认值会让 requestOptions.timeoutMs 形同虚设。
+    const requestTimeoutMs = requestOptions?.timeoutMs ?? defaultTimeoutMs;
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     // 超时用 Promise.race 兜底：即使某个 fetch 实现不响应 abort，也能按时给出可读错误
@@ -93,8 +115,8 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       timer = setTimeout(() => {
         timedOut = true;
         controller.abort();
-        reject(createTimeoutError(timeoutMs));
-      }, timeoutMs);
+        reject(createTimeoutError(requestTimeoutMs));
+      }, requestTimeoutMs);
     });
 
     try {
@@ -125,7 +147,8 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
         throw new Error("服务器返回了无法解析的数据，请稍后重试");
       }
     } catch (error) {
-      if (timedOut) throw createTimeoutError(timeoutMs);
+      // 先判超时再判取消：超时那一下也会 abort controller，顺序颠倒会把 TimeoutError 吞成 AbortError
+      if (timedOut) throw createTimeoutError(requestTimeoutMs);
       if (controller.signal.aborted) throw createAbortError();
       throw error;
     } finally {

@@ -462,6 +462,14 @@ describe("createStore TTLs and config", () => {
     await store.releaseLock("a");
     await expect(store.acquireLock("b")).resolves.toBe(true);
   });
+
+  it("reports the refresh lock owner for observers", async () => {
+    await expect(store.getLockOwner()).resolves.toBeNull();
+    await expect(store.acquireLock("owner-a")).resolves.toBe(true);
+    await expect(store.getLockOwner()).resolves.toBe("owner-a");
+    await store.releaseLock("owner-a");
+    await expect(store.getLockOwner()).resolves.toBeNull();
+  });
 });
 
 

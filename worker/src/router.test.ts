@@ -87,11 +87,30 @@ describe("router auth", () => {
     const response = await route(apiRequest("/api/state"), h.env, h.deps);
     expect(response.status).toBe(200);
     const body = (await response.json()) as Record<string, unknown>;
-    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.13.1" });
+    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.13.2" });
     expect(body.configIsDefault).toBe(true);
     expect(body.status).toBeNull();
     expect(body.statusStaleAfterMs).toBe(24 * 60 * 60 * 1000);
+    expect(body.refreshInProgress).toBe(false);
     expect(response.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it("reports refreshInProgress while the refresh lock is held", async () => {
+    const h = createHarness();
+    await h.store.acquireLock("someone-else");
+    const response = await route(apiRequest("/api/state"), h.env, h.deps);
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as Record<string, unknown>;
+    expect(body.refreshInProgress).toBe(true);
+  });
+
+  it("keeps /api/state readable when reading the refresh lock throws", async () => {
+    const h = createHarness();
+    vi.spyOn(h.store, "getLockOwner").mockRejectedValueOnce(new Error("kv unavailable"));
+    const response = await route(apiRequest("/api/state"), h.env, h.deps);
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as Record<string, unknown>;
+    expect(body.refreshInProgress).toBe(false);
   });
 });
 

@@ -711,6 +711,16 @@ export function createStore(env: Env) {
     if (existing === owner) await kv.delete(KEY_LOCK);
   }
 
+  /**
+   * 当前刷新锁的持有者；没有锁时返回 null。
+   *
+   * 锁 TTL（900 秒）长于刷新预算（720 秒），所以「锁存在」等价于「有一轮刷新在跑」，
+   * 管理端据此判断要不要转轮询，不需要额外的任务表。
+   */
+  async function getLockOwner(): Promise<string | null> {
+    return (await kv.get(KEY_LOCK, "text")) || null;
+  }
+
   return {
     listSources,
     listSourceSummaries,
@@ -743,6 +753,7 @@ export function createStore(env: Env) {
     putStatus,
     acquireLock,
     releaseLock,
+    getLockOwner,
     getUpdateCheck,
     putUpdateCheck,
   };

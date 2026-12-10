@@ -504,12 +504,18 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
   }
 
   if (path === "/api/state" && method === "GET") {
-    const [{ config, isDefault }, sources, subscriptions, status] = await Promise.all([
-      store.getConfig(),
-      store.listSources(),
-      store.listSubscriptions(url.origin),
-      store.getStatus(),
-    ]);
+    const [{ config, isDefault }, sources, subscriptions, status, refreshInProgress] =
+      await Promise.all([
+        store.getConfig(),
+        store.listSources(),
+        store.listSubscriptions(url.origin),
+        store.getStatus(),
+        // 只读观测点：锁读取失败不能拖垮整个 /api/state，按「没在刷新」兜底
+        store
+          .getLockOwner()
+          .then((owner) => owner !== null)
+          .catch(() => false),
+      ]);
     return json({
       app: { name: appName(env), version: pkg.version },
       sources,
@@ -517,6 +523,9 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
       config,
       configIsDefault: isDefault,
       status,
+      // 服务端是否有一轮刷新在跑（取自刷新锁）。管理端在刷新超时后据此转轮询，
+      // 老客户端忽略该字段即可
+      refreshInProgress,
       // 陈旧阈值由服务端下发，避免管理端自己写死「多久算久」
       statusStaleAfterMs: STATUS_STALE_AFTER_MS,
       // 管理端据此决定是否显示 age 加密链接与一键导入按钮

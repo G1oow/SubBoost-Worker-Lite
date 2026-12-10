@@ -21,8 +21,11 @@ export type RefreshSourceDeps = {
 };
 
 /**
- * 单次抓取的预算覆盖项。不传时保持 `safe-fetch` 的默认值（15s × 3 次尝试），
- * 由调用方按「剩余预算」收紧：按需生成的 20 秒总预算装不下一组完整默认值。
+ * 单次抓取的预算覆盖项。不传时保持 `safe-fetch` 的默认值（15s 总预算 × 最多 3 次尝试），
+ * 由调用方按「剩余预算」收紧：按需生成与 cron 刷新都只有 20 秒量级的单源空间。
+ *
+ * `timeoutMs` 是**整次抓取的总预算**（含重试与退避），不是每次尝试的超时；
+ * 两条分支（remote 与 monitor）都原样透传给 `fetchText`，语义与它完全一致。
  */
 export type RefreshSourceOptions = {
   timeoutMs?: number;

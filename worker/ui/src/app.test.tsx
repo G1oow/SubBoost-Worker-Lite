@@ -80,24 +80,34 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-/** 按路由返回响应；`saveStatus` 用来模拟保存失败 */
-/** 按路由返回响应；saveStatus / refreshStatus 用来模拟保存或刷新失败 */
+/**
+ * 按路由返回响应；`saveStatus` / `refreshStatus` 模拟保存或刷新失败，
+ * `stateFailures` 让 `/api/state` 前 N 次返回 500（模拟冷启动抖动，用来验证重试入口）。
+ */
 function stubApi(
   options: {
     saveStatus?: number;
     refreshStatus?: number;
     refreshError?: boolean;
     state?: AppState;
+    stateFailures?: number;
   } = {}
 ) {
   const state = options.state ?? STATE;
+  let stateFailuresLeft = options.stateFailures ?? 0;
   const calls: RecordedCall[] = [];
   const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);
     const method = (init?.method ?? "GET").toUpperCase();
     calls.push({ method, path });
 
-    if (path === "/api/state") return jsonResponse(state);
+    if (path === "/api/state") {
+      if (stateFailuresLeft > 0) {
+        stateFailuresLeft -= 1;
+        return jsonResponse({ error: "服务暂时不可用" }, 500);
+      }
+      return jsonResponse(state);
+    }
     if (path === "/api/sources" && method === "PUT") {
       const status = options.saveStatus ?? 200;
       if (status !== 200) return jsonResponse({ error: "源保存失败" }, status);
@@ -114,6 +124,8 @@ function stubApi(
     if (path === "/api/refresh" && method === "POST") {
       if (options.refreshError) throw new TypeError("Failed to fetch");
       const status = options.refreshStatus ?? 200;
+      // 与 Worker 一致：锁被占用时返回 409 + code，前端据此转轮询而不是报失败
+      if (status === 409) return jsonResponse({ error: "刷新进行中", code: "REFRESH_IN_PROGRESS" }, 409);
       if (status !== 200) return jsonResponse({ error: "刷新失败" }, status);
       return jsonResponse({ status: REFRESHED_STATUS });
     }
@@ -123,6 +135,7 @@ function stubApi(
   return {
     calls,
     refreshes: () => calls.filter((call) => call.method === "POST" && call.path === "/api/refresh"),
+    stateCalls: () => calls.filter((call) => call.path === "/api/state"),
   };
 }
 
@@ -209,6 +222,57 @@ describe("刷新失败的 Promise 处理", () => {
 
     await waitFor(() => expect(api.refreshes()).toHaveLength(1));
     expect((await screen.findAllByText("刷新失败")).length).toBeGreaterThan(0);
+  });
+});
+
+/**
+ * P0-3：`/api/state` 偶发失败（网络抖动、Worker 冷启动）过去会把用户留在死胡同——
+ * 页面只剩一行「加载失败」，没有任何重试入口。`loadState()` 本身是幂等的，
+ * 所以兜底分支直接给一个重试按钮。
+ */
+describe("/api/state 失败后的重试入口", () => {
+  it("首次加载失败显示重试按钮，点击后成功渲染", async () => {
+    const api = stubApi({ stateFailures: 1 });
+    render(<App />);
+
+    const retry = await screen.findByRole("button", { name: "重试" });
+    expect(screen.getByText("加载失败，请重新输入 token。")).toBeTruthy();
+    expect(api.stateCalls()).toHaveLength(1);
+
+    fireEvent.click(retry);
+
+    expect(await screen.findByText("示例源 A")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+    expect(api.stateCalls()).toHaveLength(2);
+  });
+});
+
+/**
+ * P0-1 前端：撞上服务端刷新锁（409「刷新进行中」）不是失败。
+ * 过去提示「刷新失败」+「刷新进行中」互相打脸；现在转成轮询，
+ * 这里让 `/api/state` 直接返回 `refreshInProgress: false`，一次轮询就收敛。
+ */
+describe("刷新进行中时转轮询", () => {
+  it("409 后提示「刷新仍在后台进行」，收敛后给出成功结论", async () => {
+    const api = stubApi({ refreshStatus: 409 });
+    render(
+      <>
+        <App />
+        <Toaster />
+      </>
+    );
+    await screen.findByText("示例源 A");
+    // 提示栈是模块级状态，上一个用例的 toast 可能还挂着：先记下基线，只断言本次没有新增失败提示
+    const failureToastsBefore = screen.queryAllByText("刷新失败").length;
+
+    fireEvent.click(screen.getByLabelText("立即刷新"));
+
+    await waitFor(() => expect(api.refreshes()).toHaveLength(1));
+    expect((await screen.findAllByText("刷新仍在后台进行")).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("刷新完成")).length).toBeGreaterThan(0);
+    // 收敛靠 /api/state 轮询：进入页面 1 次 + 轮询 1 次
+    await waitFor(() => expect(api.stateCalls().length).toBeGreaterThanOrEqual(2));
+    expect(screen.queryAllByText("刷新失败")).toHaveLength(failureToastsBefore);
   });
 });
 

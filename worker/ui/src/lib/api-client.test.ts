@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createApiClient } from "./api-client";
+import { createApiClient, isAbortError, isTimeoutError } from "./api-client";
 
 describe("createApiClient", () => {
   it("attaches the Bearer token and parses JSON", async () => {
@@ -179,5 +179,55 @@ describe("createApiClient", () => {
     });
 
     await expect(client.get("/api/state")).rejects.toThrow("请求超时");
+  });
+});
+
+describe("超时错误类型", () => {
+  /** 永不 resolve 的 fetch：只能靠计时器兜底 */
+  const hangingFetch = vi.fn(() => new Promise<Response>(() => {}));
+
+  it("超时抛 TimeoutError：isTimeoutError 为 true、isAbortError 为 false", async () => {
+    const client = createApiClient({
+      getToken: () => "t",
+      onUnauthorized: () => {},
+      fetchImpl: hangingFetch as unknown as typeof fetch,
+      timeoutMs: 10,
+    });
+
+    const error = await client.get("/api/state").catch((err: unknown) => err);
+    expect(isTimeoutError(error)).toBe(true);
+    expect(isAbortError(error)).toBe(false);
+    expect((error as Error).name).toBe("TimeoutError");
+  });
+
+  it("单次请求的 timeoutMs 覆盖客户端默认值", async () => {
+    const client = createApiClient({
+      getToken: () => "t",
+      onUnauthorized: () => {},
+      fetchImpl: hangingFetch as unknown as typeof fetch,
+      // 默认值给得很长：如果计时器用了它，这条用例会一直挂到超时
+      timeoutMs: 60_000,
+    });
+
+    const startedAt = Date.now();
+    const error = await client
+      .send("POST", "/api/refresh", undefined, { timeoutMs: 10 })
+      .catch((err: unknown) => err);
+
+    expect(isTimeoutError(error)).toBe(true);
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
+  });
+
+  it("普通失败不带 TimeoutError 标记", async () => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ error: "刷新失败" }), { status: 500 }));
+    const client = createApiClient({
+      getToken: () => "t",
+      onUnauthorized: () => {},
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+
+    const error = await client.send("POST", "/api/refresh").catch((err: unknown) => err);
+    expect(isTimeoutError(error)).toBe(false);
+    expect(isAbortError(error)).toBe(false);
   });
 });
