@@ -661,6 +661,73 @@ describe("createStore token 索引内联", () => {
   });
 });
 
+/**
+ * 写入顺序不变量：索引里的记录永远不能比 `meta:subs` 更宽松。
+ *
+ * 内联索引之后，索引自带完整记录，命中时不再回表校验；「先写 `meta:subs`、再写/删索引」
+ * 一旦索引那一步失败，就会留下 `meta:subs` 里已经没有、索引里却完整的记录——
+ * `/sub/<token>` 仍然出内容，删除订阅或轮换 token 等于没撤销。
+ * 这里用「让某一次 KV 写失败」验证方向：撤销类操作必须先把索引打掉。
+ */
+describe("token 索引写入顺序", () => {
+  /** 在指定 key 的 put 上抛错，模拟线上 KV 写失败 */
+  class FailingPutKV extends MemoryKV {
+    failKey: string | null = null;
+
+    override async put(
+      key: string,
+      value: string,
+      options?: { expirationTtl?: number }
+    ): Promise<void> {
+      if (this.failKey !== null && key === this.failKey) throw new Error("模拟 KV 写入失败");
+      return super.put(key, value, options);
+    }
+  }
+
+  function createFailingStore(): { kv: FailingPutKV; store: ReturnType<typeof createStore> } {
+    const kv = new FailingPutKV();
+    const env = { SUBBOOST_KV: kv as unknown as KVNamespace, ENCRYPTION_KEY } as unknown as Env;
+    return { kv, store: createStore(env) };
+  }
+
+  it("删除订阅时 meta:subs 写失败，旧 token 已经查不到", async () => {
+    const { kv, store } = createFailingStore();
+    const { dto, token } = await store.createSubscription({ name: "s", sourceIds: [] });
+
+    kv.failKey = KEY_SUBS;
+    await expect(store.deleteSubscription(dto.id)).rejects.toThrow("模拟 KV 写入失败");
+
+    // 凭据在 meta:subs 更新成功之前就已经不可用
+    await expect(store.findSubscriptionByToken(token)).resolves.toBeNull();
+  });
+
+  it("轮换 token 时 meta:subs 写失败，旧 token 已经查不到", async () => {
+    const { kv, store } = createFailingStore();
+    const { dto, token } = await store.createSubscription({ name: "s", sourceIds: [] });
+
+    kv.failKey = KEY_SUBS;
+    await expect(
+      store.rotateSubscriptionToken(dto.id, "https://worker.example.com")
+    ).rejects.toThrow("模拟 KV 写入失败");
+
+    await expect(store.findSubscriptionByToken(token)).resolves.toBeNull();
+  });
+
+  it("更新订阅时索引写失败，meta:subs 保持原样", async () => {
+    const { kv, store } = createFailingStore();
+    const { dto } = await store.createSubscription({ name: "s", sourceIds: [] });
+    const [record] = JSON.parse(kv.raw(KEY_SUBS) as string) as StoredSubscription[];
+
+    kv.failKey = tokenIndexKey(record.tokenHash);
+    await expect(
+      store.updateSubscription(dto.id, { name: "s2" }, "https://worker.example.com")
+    ).rejects.toThrow("模拟 KV 写入失败");
+
+    // 索引没改成，记录也没动：两边仍然一致
+    expect((JSON.parse(kv.raw(KEY_SUBS) as string) as StoredSubscription[])[0].name).toBe("s");
+  });
+});
+
 describe("latestUpdatedAt", () => {
   it("空集合返回空串，多值取最大", () => {
     expect(latestUpdatedAt([])).toBe("");

@@ -13,7 +13,7 @@ import { SubscriptionsPanel, type SubscriptionUpdatePatch } from "./components/s
 import { DemoBanner } from "./components/demo-banner";
 import { TokenGate } from "./components/token-gate";
 import { clearAdminToken, readAdminToken, writeAdminToken } from "./lib/admin-token";
-import { createApiClient, getApiErrorStatus, isTimeoutError } from "./lib/api-client";
+import { createApiClient, getApiErrorCode, getApiErrorStatus, isTimeoutError } from "./lib/api-client";
 import { isAbortError, useLatestRequest } from "./lib/use-latest-request";
 import { watchRefreshCompletion } from "./lib/refresh-watch";
 import {
@@ -414,8 +414,11 @@ export function App() {
       } catch (err) {
         if (isAbortError(err)) return;
         const message = err instanceof Error ? err.message : "刷新失败";
-        // 超时与「刷新进行中」都不是失败：服务端那一轮还在跑，转轮询等它结束
-        if (isTimeoutError(err) || message.includes("刷新进行中")) {
+        // 超时与「刷新撞锁」都不是失败：服务端那一轮还在跑，转轮询等它结束。
+        // 撞锁按状态码 + 错误码判定：文案随时会改，按文案分支会在改词那天静默失效
+        const refreshLocked =
+          getApiErrorStatus(err) === 409 && getApiErrorCode(err) === "REFRESH_IN_PROGRESS";
+        if (isTimeoutError(err) || refreshLocked) {
           toast({
             variant: "warning",
             title: "刷新仍在后台进行",

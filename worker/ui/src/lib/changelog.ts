@@ -37,8 +37,22 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.13.4",
+    date: "2026-12-10",
+    title: "撤销的订阅链接立即失效",
+    sections: [
+      {
+        label: "修复",
+        items: [
+          "删除订阅或轮换订阅链接后，服务端现在先作废旧凭据再更新记录：即使更新记录那一步失败，旧链接也已经打不开，不会出现「已删除的订阅还能用原链接拉到配置」。",
+          "管理端判断「刷新进行中」不再依赖服务端的中文提示文案，改为按状态码与错误码识别，以后改文案不会把这条提示变成「刷新失败」。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.13.3",
-    date: "2026-12-11",
+    date: "2026-12-10",
     title: "两个标签页同时编辑不再互相覆盖",
     sections: [
       {
@@ -51,7 +65,7 @@ export const CHANGELOG: ChangelogEntry[] = [
   },
   {
     version: "1.13.2",
-    date: "2026-12-11",
+    date: "2026-12-10",
     title: "刷新不再假失败，单源抓取受预算约束",
     sections: [
       {

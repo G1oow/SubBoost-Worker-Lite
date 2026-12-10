@@ -9,6 +9,7 @@ import { GrowBar } from "@subboost/ui/motion/grow-bar";
 import { cn } from "@subboost/ui/lib/utils";
 import { useToast } from "@subboost/ui/components/ui/toaster";
 import { SortableHandle, SortableItem, SortableList } from "@subboost/ui/components/ui/sortable-list";
+import { getApiErrorCode, getApiErrorStatus } from "../lib/api-client";
 import { mergeReorder, orderRefreshEntries } from "../lib/order-entries";
 import { formatDateTime, formatDuration, formatRelativeTime } from "../lib/format";
 import { buildRefreshBoard, type RefreshEntry, type RefreshTone } from "../lib/refresh-board";
@@ -159,9 +160,12 @@ export function StatusPanel({ state, onRefresh, refreshing, onReorderSources, on
       await onRefresh();
     } catch (err) {
       const message = err instanceof Error ? err.message : "刷新失败";
+      // 刷新撞锁（409 REFRESH_IN_PROGRESS）不是失败：按状态码 + 错误码判定，不依赖中文文案
+      const refreshLocked =
+        getApiErrorStatus(err) === 409 && getApiErrorCode(err) === "REFRESH_IN_PROGRESS";
       toast({
-        variant: message.includes("刷新进行中") ? "warning" : "destructive",
-        title: message.includes("刷新进行中") ? "刷新进行中" : "刷新失败",
+        variant: refreshLocked ? "warning" : "destructive",
+        title: refreshLocked ? "刷新进行中" : "刷新失败",
         description: message,
       });
     }

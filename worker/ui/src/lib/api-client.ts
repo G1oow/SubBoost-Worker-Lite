@@ -71,6 +71,18 @@ export function getApiErrorStatus(error: unknown): number | null {
   return typeof status === "number" ? status : null;
 }
 
+/**
+ * 取错误上的错误码（`ApiHttpError.code`）；没有就返回 `null`。
+ *
+ * 与 `getApiErrorStatus` 配对使用：`409 + REFRESH_IN_PROGRESS` 这类契约组合比中文文案稳定，
+ * 按文案做分支会在改词的那天静默失效。
+ */
+export function getApiErrorCode(error: unknown): string | null {
+  if (typeof error !== "object" || error === null) return null;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" && code.length > 0 ? code : null;
+}
+
 function createAbortError(): Error {
   const error = new Error("请求已取消");
   error.name = "AbortError";

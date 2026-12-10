@@ -98,6 +98,8 @@ function stubApi(
     updateConflict?: boolean;
     refreshStatus?: number;
     refreshError?: boolean;
+    /** 409 撞锁时返回的 error 文案：用来确认前端按 code 判定，不按文案 */
+    refreshLockedText?: string;
     state?: AppState;
     stateFailures?: number;
   } = {}
@@ -152,7 +154,13 @@ function stubApi(
       if (options.refreshError) throw new TypeError("Failed to fetch");
       const status = options.refreshStatus ?? 200;
       // 与 Worker 一致：锁被占用时返回 409 + code，前端据此转轮询而不是报失败
-      if (status === 409) return jsonResponse({ error: "刷新进行中", code: "REFRESH_IN_PROGRESS" }, 409);
+      // 与 Worker 一致：锁被占用时返回 409 + code，前端据此转轮询而不是报失败。
+      // `refreshLockedText` 用于验证前端不依赖中文文案
+      if (status === 409)
+        return jsonResponse(
+          { error: options.refreshLockedText ?? "刷新进行中", code: "REFRESH_IN_PROGRESS" },
+          409
+        );
       if (status !== 200) return jsonResponse({ error: "刷新失败" }, status);
       return jsonResponse({ status: REFRESHED_STATUS });
     }
@@ -305,6 +313,26 @@ describe("刷新进行中时转轮询", () => {
     // 收敛靠 /api/state 轮询：进入页面 1 次 + 轮询 1 次
     await waitFor(() => expect(api.stateCalls().length).toBeGreaterThanOrEqual(2));
     expect(screen.queryAllByText("刷新失败")).toHaveLength(failureToastsBefore);
+  });
+
+  it("只认状态码与错误码：服务端文案换了也照旧转轮询", async () => {
+    const api = stubApi({ refreshStatus: 409, refreshLockedText: "上一轮还没结束" });
+    render(
+      <>
+        <App />
+        <Toaster />
+      </>
+    );
+    await screen.findByText("示例源 A");
+    const failureToastsBefore = screen.queryAllByText("刷新失败").length;
+
+    fireEvent.click(screen.getByLabelText("立即刷新"));
+
+    await waitFor(() => expect(api.refreshes()).toHaveLength(1));
+    expect((await screen.findAllByText("刷新仍在后台进行")).length).toBeGreaterThan(0);
+    // 文案里没有「刷新进行中」，判定必须靠 409 + REFRESH_IN_PROGRESS，否则这里会冒出失败提示
+    // 基线里可能还留着上一个用例的失败提示（toast 会自行消失），所以只断言「没有新增」
+    expect(screen.queryAllByText("刷新失败").length).toBeLessThanOrEqual(failureToastsBefore);
   });
 });
 

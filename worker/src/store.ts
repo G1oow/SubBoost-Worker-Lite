@@ -155,6 +155,19 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
   const kv = env.SUBBOOST_KV;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 
+  /*
+   * token 索引的写入顺序不变量：**索引里的记录永远不能比 `meta:subs` 更宽松**。
+   *
+   * 索引是快路径，`meta:subs` 才是真相；两者只能靠「两次 KV 写中间失败」短暂不一致，
+   * 那就必须让不一致的方向安全。原先的顺序是「先写 `meta:subs`、再写/删索引」，
+   * 索引写失败会留下一条 `meta:subs` 里已经没有、索引里却完整的记录——`/sub/<token>`
+   * 仍然出内容，等于删除订阅或轮换 token 没真正撤销。索引只存裸 id 时靠回表校验天然
+   * 免疫，内联整条记录之后，这条顺序就是唯一的防线。
+   *
+   * 因此：撤销与收紧类（删除、轮换、更新绑定）先改索引再写 `meta:subs`，失败方向是
+   * 「索引已失效」即 404；新增类（`createSubscription`）反过来先写 `meta:subs` 再写
+   * 索引，失败方向是「凭据查不到」。两侧都只会少给权限，不会多给。
+   */
   /** 把订阅记录整条写进 token 索引（覆盖旧格式的裸 id），详见 `tokenIndexKey` */
   async function writeTokenIndex(sub: StoredSubscription): Promise<void> {
     await kv.put(tokenIndexKey(sub.tokenHash), JSON.stringify(sub));
@@ -341,10 +354,10 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
       return next;
     });
     if (pruned.length > 0) {
-      await writeSubscriptions(nextSubs);
-      // 记录内容变了（失效绑定被剔除），内联索引里那份副本也要重写，
-      // 否则 token 热路径会拿着旧绑定生成订阅
+      // 记录内容变了（失效绑定被剔除），内联索引里那份副本要先重写：
+      // 否则 token 热路径会拿着旧绑定（指向已删除的源）生成订阅。顺序见 writeTokenIndex 上方的不变量
       for (const sub of pruned) await writeTokenIndex(sub);
+      await writeSubscriptions(nextSubs);
     }
     for (const sub of nextSubs) {
       try {
@@ -451,8 +464,8 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
     const subs = await listStoredSubscriptions();
     const target = subs.find((item) => item.id === id);
     if (!target) return false;
-    await writeSubscriptions(subs.filter((item) => item.id !== id));
     await deleteTokenIndex(target.tokenHash);
+    await writeSubscriptions(subs.filter((item) => item.id !== id));
     await kv.delete(cacheKey(id));
     if (target.shortCode) await kv.delete(shortCodeKey(target.shortCode));
     return true;
@@ -483,8 +496,8 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
     };
     delete rotated.shortCode;
     subs[index] = rotated;
-    await writeSubscriptions(subs);
     await deleteTokenIndex(previous.tokenHash);
+    await writeSubscriptions(subs);
     await writeTokenIndex(rotated);
     if (shortCode) await kv.delete(shortCodeKey(shortCode));
     return toSubscriptionDto(rotated, origin);
@@ -531,8 +544,8 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
       updatedAt: new Date().toISOString(),
     };
     subs[index] = updated;
-    await writeSubscriptions(subs);
     await writeTokenIndex(updated);
+    await writeSubscriptions(subs);
     await kv.delete(cacheKey(id));
     return toSubscriptionDto(updated, origin);
   }
@@ -595,8 +608,8 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
       updatedAt: new Date().toISOString(),
     };
     subs[index] = updated;
-    await writeSubscriptions(subs);
     await writeTokenIndex(updated);
+    await writeSubscriptions(subs);
     return toSubscriptionDto(updated, origin);
   }
 
@@ -616,8 +629,8 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
     };
     delete updated.shortCode;
     subs[index] = updated;
-    await writeSubscriptions(subs);
     await writeTokenIndex(updated);
+    await writeSubscriptions(subs);
     await kv.delete(shortCodeKey(shortCode));
     return toSubscriptionDto(updated, origin);
   }
@@ -654,8 +667,8 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
       updatedAt: new Date().toISOString(),
     };
     subs[index] = updated;
-    await writeSubscriptions(subs);
     await writeTokenIndex(updated);
+    await writeSubscriptions(subs);
     if (previousCode && previousCode !== code) await kv.delete(shortCodeKey(previousCode));
     return toSubscriptionDto(updated, origin);
   }
