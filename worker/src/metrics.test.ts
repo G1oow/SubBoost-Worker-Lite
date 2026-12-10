@@ -32,9 +32,7 @@ const ALL_EVENTS: MetricEvent[] = [
   { name: "auth", result: "unauthenticated" },
   { name: "auth", result: "invalid" },
   { name: "auth", result: "locked" },
-  { name: "generation-error", stage: "parse" },
   { name: "generation-error", stage: "generate" },
-  { name: "generation-error", stage: "cache" },
 ];
 
 function writtenStrings(points: DataPoint[]): string {
@@ -74,9 +72,7 @@ describe("recordMetric 契约", () => {
       ["auth", "unauthenticated"],
       ["auth", "invalid"],
       ["auth", "locked"],
-      ["generation-error", "parse"],
       ["generation-error", "generate"],
-      ["generation-error", "cache"],
     ]);
     // indexes 固定取事件名：Analytics Engine 按它采样，同事件必须落在同一个索引上
     for (const point of fake.points) {

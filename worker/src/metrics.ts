@@ -32,7 +32,14 @@ export type MetricEvent =
   | { name: "refresh"; trigger: "cron" | "manual"; ok: boolean; durationMs: number }
   | { name: "subscription"; result: "ok" | "not-found" | "no-nodes" }
   | { name: "auth"; result: "unauthenticated" | "invalid" | "locked" }
-  | { name: "generation-error"; stage: "parse" | "generate" | "cache" };
+  /*
+   * 只有 `generate` 一档：`recordGenerationError` 唯一的调用点包着整个
+   * `generateSubscription`（含末尾的 `putCache`），从那里分不出「生成抛错」与
+   * 「缓存写失败」；上游解析失败在 `refreshSource` 里已转成结果对象，不会走到这里。
+   * 曾经声明过 `parse` / `cache` 两档，但没有任何生产点，留着只会让人以为能按阶段聚合。
+   * 真要分阶段，得先给 `putCache` 单独包一层 try 再扩这个联合类型。
+   */
+  | { name: "generation-error"; stage: "generate" };
 
 /**
  * 指标写入需要的最小环境面。

@@ -1,3 +1,4 @@
+import { latestUpdatedAt } from "@subboost/server-core/records/latest-updated-at";
 import { buildDefaultUserConfig } from "@subboost/core/config/defaults";
 import {
   decryptString,
@@ -48,15 +49,11 @@ export function tokenIndexKey(tokenHash: string): string {
 /** 写入与回读之间的等待：KV 没有条件写，只能靠「写后回读」把竞争窗口压小 */
 export const LOCK_SETTLE_MS = 150;
 
-/** 一组记录里最新的 updatedAt；空集合返回空串（没有可比较的版本） */
-export function latestUpdatedAt(items: ReadonlyArray<{ updatedAt?: string }>): string {
-  let latest = "";
-  for (const item of items) {
-    const value = typeof item.updatedAt === "string" ? item.updatedAt : "";
-    if (value > latest) latest = value;
-  }
-  return latest;
-}
+/*
+ * `latestUpdatedAt` 从 `@subboost/server-core/records/latest-updated-at` 重新导出：
+ * 管理端算 `baseUpdatedAt` 用的是同一个函数，口径不能各写一份。
+ */
+export { latestUpdatedAt };
 
 /**
  * 短链索引：`short:{code}` -> subscriptionId。

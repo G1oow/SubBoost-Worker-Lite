@@ -1,3 +1,4 @@
+import { latestUpdatedAt } from "@subboost/server-core/records/latest-updated-at";
 import * as React from "react";
 import { Activity, LayoutDashboard, Layers, Link2, LoaderCircle, Settings } from "lucide-react";
 import { Icon } from "@subboost/ui/components/ui/icon";
@@ -85,20 +86,8 @@ function confirmDiscardConfigChanges(): Promise<boolean> {
   });
 }
 
-/**
- * 客户端所持记录里最新的 `updatedAt`；空集合返回空串（没有可比较的版本）。
- *
- * 写接口带这个值做乐观并发：服务端比对当前存储里的同一值，不一致就回 409，
- * 两个标签页同时编辑才不会静默丢一次更新。时间戳是 ISO 8601，字典序即时间序。
- */
-function latestUpdatedAt(items: ReadonlyArray<{ updatedAt?: string }>): string {
-  let latest = "";
-  for (const item of items) {
-    const value = typeof item.updatedAt === "string" ? item.updatedAt : "";
-    if (value > latest) latest = value;
-  }
-  return latest;
-}
+/* 客户端所持记录的版本由 `@subboost/server-core/records/latest-updated-at` 计算：
+ * 服务端比对时用的是同一个函数，两边各写一份会让冲突检测在口径分叉时静默失效。 */
 
 const NAV_ITEMS: AppNavItem[] = [
   { id: "dashboard", label: "仪表板", icon: <Icon icon={LayoutDashboard} size="md" /> },
