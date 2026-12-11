@@ -35,6 +35,7 @@ import {
   ON_DEMAND_CONCURRENCY,
   ON_DEMAND_SOFT_DEADLINE_MS,
   REFRESH_CONCURRENCY,
+  REFRESH_GENERATE_CONCURRENCY,
   REFRESH_SOFT_DEADLINE_MS,
   type CacheRecord,
   type NodeRenames,
@@ -431,23 +432,32 @@ export async function generateSubscription(
   sub: StoredSubscription,
   opts: {
     onDemand: boolean;
-    // 调用方已读过配置时直接传入，避免同一次请求里重复读 KV
+    /**
+     * 调用方已读过的数据直接传入：一轮刷新里 M 条订阅共用同一份配置、源列表与全源快照，
+     * 不必每条订阅各读一遍 KV。按需生成不传，仍按 targets 现场读/补快照。
+     */
     config?: Record<string, unknown>;
+    sources?: SourceDto[];
+    /** 按源 id 预读的快照；缺省时按 targets 批量现读 */
+    snapshots?: Map<string, SnapshotRecord | null>;
   }
 ): Promise<GenerateSubscriptionResult> {
   const { store } = deps;
   // 配置要先读：链是订阅级选择，得先知道这个订阅挂了哪些链，才能把它们的源并进目标集合
   const config = opts.config ?? (await store.getConfig()).config;
   const chains = selectSubscriptionChains(config, sub);
-  const sources = await store.listSources();
+  const sources = opts.sources ?? (await store.listSources());
   const targets = targetSources(sub, sources, collectChainSourceIds(chains));
   const deadline = opts.onDemand
     ? deps.now().getTime() + ON_DEMAND_SOFT_DEADLINE_MS
     : Number.POSITIVE_INFINITY;
 
-  // 一次批量读拿到全部快照（N 个源只消耗 ⌈N/100⌉ 次 KV 操作），
-  // 避免原来是 N 次串行往返。
-  const existing = await store.getSnapshots(targets.map((source) => source.id));
+  // 一次批量读拿到全部快照（N 个源只消耗 ⌈N/100⌉ 次 KV 操作）；刷新路径直接吃预读结果，
+  // 避免每条订阅各读一遍。按需路径不预读：缺快照要现场补齐，不能吃旧数据。
+  const preloadedSnapshots = opts.snapshots;
+  const existing = preloadedSnapshots
+    ? targets.map((source) => preloadedSnapshots.get(source.id) ?? null)
+    : await store.getSnapshots(targets.map((source) => source.id));
 
   // 缺快照且允许按需抓取时并发补齐：串行抓取会让客户端一直等到超时。
   // 单个源失败不阻塞整体，用已有快照继续出结果。
@@ -688,14 +698,18 @@ async function getOrGenerateForStored(
   sub: StoredSubscription
 ): Promise<GetOrGenerateResult> {
   const { store } = deps;
-  const { config } = await store.getConfig();
+  // 订阅拉取的热路径：配置、源摘要、缓存互不依赖，一起发出去，少两轮串行 KV 往返。
+  const [{ config }, summaries, cached] = await Promise.all([
+    store.getConfig(),
+    store.listSourceSummaries(),
+    store.getCache(sub.id),
+  ]);
 
   // 监控源的流量不体现在配置里：哈希必须带上快照新鲜度，否则定时刷新拉到新数字后
   // 缓存永远命中，客户端会一直拿到第一次生成的剩余流量。
   //
   // 只有「没有 remote 源、也没有 monitor 源」时才真的不需要快照：纯手动源订阅既不聚合
   // subscription-userinfo，也没有监控摘要，读快照纯属白花 KV 往返。
-  const summaries = await store.listSourceSummaries();
   const targets = targetSources(sub, summaries, []);
   const needsSnapshots = targets.some(
     (source) => source.kind === "remote" || source.kind === "monitor"
@@ -706,7 +720,6 @@ async function getOrGenerateForStored(
   const monitorDigest = buildMonitorDigest(targets, snapshots);
 
   const configHash = await computeSubscriptionCacheHash(config, sub, monitorDigest);
-  const cached = await store.getCache(sub.id);
   if (cached && cached.configHash === configHash) {
     return {
       kind: "ok",
@@ -812,9 +825,14 @@ export async function refreshAll(
   let previous: StatusRecord | null = null;
 
   try {
+    // 上一轮状态要先拿到：整轮失败时 catch 依赖它的 lastSuccessAt，不能和后续读合并成
+    // 一个 Promise.all（任一读失败会让已完成的状态结果一起丢掉）。
     previous = await store.getStatus();
-    const sources = await store.listSources();
-    const subs = await store.listStoredSubscriptions();
+    // 源列表与订阅列表互不依赖：一起读，刷新启动少一轮串行往返
+    const [sources, subs] = await Promise.all([
+      store.listSources(),
+      store.listStoredSubscriptions(),
+    ]);
     const enabled = sources.filter((source) => source.enabled);
 
     const sourceResults = await runWithConcurrency(
@@ -859,31 +877,50 @@ export async function refreshAll(
       return { sourceId: source.id, ok: false, error: result.error };
     });
 
-    const subscriptionStatuses: SubscriptionRefreshStatus[] = [];
-    for (const sub of subs) {
-      try {
-        const generated = await generateSubscription(deps, sub, { onDemand: false });
-        if (generated.kind === "ok") {
-          subscriptionStatuses.push({
-            subscriptionId: sub.id,
-            ok: true,
-            nodeCount: generated.cache.nodeCount,
+    // 一轮刷新只读一次配置与全源快照，再交给每条订阅：以前 M 条订阅各自 getConfig /
+    // listSources / getSnapshots，光重复读 KV 就是 3M 次往返，订阅越多越慢。
+    // 读失败降级为 undefined，让各订阅按原路径自己读、自己报错，不把整轮刷新拖成失败。
+    let config: Record<string, unknown> | undefined;
+    try {
+      config = (await store.getConfig()).config;
+    } catch {
+      config = undefined;
+    }
+    // 必须在源抓取之后读：这一轮刚写进去的快照才是订阅该用的版本
+    let snapshotById: Map<string, SnapshotRecord | null> | undefined;
+    try {
+      const list = await store.getSnapshots(sources.map((source) => source.id));
+      snapshotById = new Map(sources.map((source, index) => [source.id, list[index] ?? null]));
+    } catch {
+      snapshotById = undefined;
+    }
+
+    // 订阅之间没有共享写入（每条写自己的 cache key），并发生成只压缩 wall time；
+    // runWithConcurrency 保序，状态列表仍按存储顺序输出。
+    const subscriptionStatuses = await runWithConcurrency(
+      REFRESH_GENERATE_CONCURRENCY,
+      subs,
+      async (sub): Promise<SubscriptionRefreshStatus> => {
+        try {
+          const generated = await generateSubscription(deps, sub, {
+            onDemand: false,
+            ...(config ? { config } : {}),
+            sources,
+            ...(snapshotById ? { snapshots: snapshotById } : {}),
           });
-        } else {
-          subscriptionStatuses.push({
+          if (generated.kind === "ok") {
+            return { subscriptionId: sub.id, ok: true, nodeCount: generated.cache.nodeCount };
+          }
+          return { subscriptionId: sub.id, ok: false, error: "no-nodes" };
+        } catch (err) {
+          return {
             subscriptionId: sub.id,
             ok: false,
-            error: "no-nodes",
-          });
+            error: sanitizeErrorMessage(err instanceof Error ? err.message : String(err)),
+          };
         }
-      } catch (err) {
-        subscriptionStatuses.push({
-          subscriptionId: sub.id,
-          ok: false,
-          error: sanitizeErrorMessage(err instanceof Error ? err.message : String(err)),
-        });
       }
-    }
+    );
 
     const allOk =
       sourceStatuses.every((item) => item.ok) && subscriptionStatuses.every((item) => item.ok);

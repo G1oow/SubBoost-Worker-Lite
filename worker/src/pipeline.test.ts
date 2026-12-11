@@ -1043,6 +1043,52 @@ describe("refreshAll", () => {
     expect(second.cache.yaml).not.toBe("legacy: true");
     expect(second.cache.configHash).toBe(await computeSubscriptionCacheHash(config, second.sub));
   });
+
+  it("M 条订阅共用同一份配置、源列表与全源快照", async () => {
+    const [source] = await h.store.saveSources([
+      { name: "m", kind: "manual", manualText: ssNode("m", 8388) },
+    ]);
+    await h.store.createSubscription({ name: "sub-a", sourceIds: [source.id], sourceMode: "explicit" });
+    await h.store.createSubscription({ name: "sub-b", sourceIds: [source.id], sourceMode: "explicit" });
+
+    const listSources = vi.spyOn(h.store, "listSources");
+    const getConfig = vi.spyOn(h.store, "getConfig");
+    const getSnapshots = vi.spyOn(h.store, "getSnapshots");
+
+    const result = await refreshAll(h.deps, { trigger: "manual" });
+    expect("status" in result).toBe(true);
+    if (!("status" in result)) return;
+    expect(result.status.ok).toBe(true);
+    expect(result.status.subscriptions).toHaveLength(2);
+    expect(result.status.subscriptions.every((item) => item.ok)).toBe(true);
+    // runWithConcurrency 保序：状态列表仍按存储顺序
+    expect(result.status.subscriptions.map((item) => item.subscriptionId)).toEqual(
+      (await h.store.listStoredSubscriptions()).map((item) => item.id)
+    );
+    // 以前是 3 / 2 / 2（refreshAll 读一次源，每条订阅再各读一遍）：现在共用预读的那一份
+
+    expect(listSources).toHaveBeenCalledTimes(1);
+    expect(getConfig).toHaveBeenCalledTimes(1);
+    expect(getSnapshots).toHaveBeenCalledTimes(1);
+  });
+
+  it("预读快照失败时退回逐条读，订阅仍然生成", async () => {
+    const [source] = await h.store.saveSources([
+      { name: "m", kind: "manual", manualText: ssNode("m", 8388) },
+    ]);
+    await h.store.createSubscription({ name: "sub", sourceIds: [source.id], sourceMode: "explicit" });
+    const getSnapshots = vi
+      .spyOn(h.store, "getSnapshots")
+      .mockRejectedValueOnce(new Error("kv unavailable"));
+
+    const result = await refreshAll(h.deps, { trigger: "manual" });
+    expect("status" in result).toBe(true);
+    if (!("status" in result)) return;
+    expect(result.status.subscriptions).toHaveLength(1);
+    expect(result.status.subscriptions[0].ok).toBe(true);
+    // 预读失败 1 次 + 订阅自己回退读 1 次
+    expect(getSnapshots).toHaveBeenCalledTimes(2);
+  });
 });
 
 
