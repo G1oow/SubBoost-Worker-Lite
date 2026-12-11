@@ -38,10 +38,13 @@ import type {
   SourceKind,
   SourceNodesResponse,
 } from "../lib/types";
+import { toSourceInput } from "../lib/source-input";
 
 export type SourcesPanelProps = {
   state: AppState;
   onSave: (sources: SourceInput[]) => Promise<void>;
+  /** 删除单个源：调用方先乐观移除卡片，再用整表保存提交；失败会回滚并抛出 */
+  onDelete?: (sourceId: string) => Promise<void>;
   onReorder?: (ids: string[]) => Promise<void>;
   /** 解析手动节点文本，返回节点名称与协议（用于导入时预览/改名） */
   onParseNodes?: (text: string) => Promise<ParseNodesResponse>;
@@ -128,28 +131,10 @@ function parseServerIdsInput(value: string): string[] {
     .filter(Boolean);
 }
 
-function toInput(source: SourceDto): SourceInput {
-  return {
-    id: source.id,
-    name: source.name,
-    kind: source.kind,
-    ...(source.kind === "remote" ? { url: source.url } : {}),
-    ...(source.kind === "manual" ? { manualText: source.manualText } : {}),
-    ...(source.kind === "monitor" && source.monitorConfig
-      ? { monitorConfig: source.monitorConfig }
-      : {}),
-    enabled: source.enabled,
-    ...(source.userAgent ? { userAgent: source.userAgent } : {}),
-    ...(source.nodeRenames && Object.keys(source.nodeRenames).length > 0
-      ? { nodeRenames: source.nodeRenames }
-      : {}),
-    ...(source.nodeNameTemplate ? { nodeNameTemplate: source.nodeNameTemplate } : {}),
-  };
-}
-
 export function SourcesPanel({
   state,
   onSave,
+  onDelete,
   onReorder,
   onParseNodes,
   onLoadNodes,
@@ -160,6 +145,8 @@ export function SourcesPanel({
   const [draft, setDraft] = React.useState<Draft>(emptyDraft());
   const [editingIndex, setEditingIndex] = React.useState<number | null>(null);
   const [saving, setSaving] = React.useState(false);
+  /** 删除请求在飞：禁用其余删除按钮，避免两次整表保存在 baseUpdatedAt 上撞 409 */
+  const [pendingDelete, setPendingDelete] = React.useState(false);
   const [error, setError] = React.useState("");
   const [parse, setParse] = React.useState<ParseState>(EMPTY_PARSE);
   /** 监控实例的服务器列表：填了地址后手动点「拉取」，避免边打字边打上游 */
@@ -328,7 +315,7 @@ export function SourcesPanel({
         : {}),
     };
 
-    const next = state.sources.map(toInput);
+    const next = state.sources.map(toSourceInput);
     if (editingIndex === null) next.push(input);
     else next[editingIndex] = input;
 
@@ -344,6 +331,7 @@ export function SourcesPanel({
     }
   };
 
+  /** 确认后交给上层：卡片先消失，落库与自动刷新在后台完成；失败时上层会把源放回原位 */
   const handleDelete = async (source: SourceDto) => {
     const confirmed = await confirmDialog({
       title: "删除源？",
@@ -352,9 +340,10 @@ export function SourcesPanel({
       variant: "destructive",
     });
     if (!confirmed) return;
-    const next = state.sources.filter((item) => item.id !== source.id).map(toInput);
+    if (!onDelete) return;
+    setPendingDelete(true);
     try {
-      await onSave(next);
+      await onDelete(source.id);
       toast({ variant: "success", title: "已删除源" });
     } catch (err) {
       toast({
@@ -362,6 +351,8 @@ export function SourcesPanel({
         title: "删除失败",
         description: err instanceof Error ? err.message : "删除失败",
       });
+    } finally {
+      setPendingDelete(false);
     }
   };
 
@@ -396,8 +387,8 @@ export function SourcesPanel({
     if (!nodesDialog) return;
     const { source, renames, template } = nodesDialog;
     const next = state.sources.map((item) => {
-      if (item.id !== source.id) return toInput(item);
-      const base = toInput(item);
+      if (item.id !== source.id) return toSourceInput(item);
+      const base = toSourceInput(item);
       const cleaned: NodeRenames = Object.fromEntries(
         Object.entries(renames).filter(([, value]) => value.trim().length > 0)
       );
@@ -544,6 +535,7 @@ export function SourcesPanel({
                           label={`删除 ${source.name}`}
                           variant="ghost"
                           onClick={() => handleDelete(source)}
+                          disabled={pendingDelete || !onDelete}
                           className="min-h-9 min-w-9"
                         >
                           <Icon icon={Trash2} />

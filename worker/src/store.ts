@@ -326,15 +326,13 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
 
     await kv.put(KEY_SOURCES, JSON.stringify(stored));
 
-    // 删除已移除源的快照（尽力而为，失败不影响保存结果）
-    for (const item of existing) {
-      if (nextIds.has(item.id)) continue;
-      try {
-        await kv.delete(snapshotKey(item.id));
-      } catch {
-        // ignore
-      }
-    }
+    // 删除已移除源的快照（尽力而为，失败不影响保存结果）。互不依赖，并行清理：
+    // 串行时耗时会随被删源数量叠加 KV 往返；单条失败不影响保存结果（下面已逐条吞掉错误）。
+    await Promise.all(
+      existing
+        .filter((item) => !nextIds.has(item.id))
+        .map((item) => kv.delete(snapshotKey(item.id)).catch(() => {}))
+    );
 
     // 源集合或节点改名都会影响已生成的 YAML：清掉订阅缓存，下次访问重新生成。
     // 顺带把「指向已删除源」的绑定剔掉：删掉一个源不需要逐条重存订阅，刷新后自然
@@ -352,17 +350,13 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
     });
     if (pruned.length > 0) {
       // 记录内容变了（失效绑定被剔除），内联索引里那份副本要先重写：
-      // 否则 token 热路径会拿着旧绑定（指向已删除的源）生成订阅。顺序见 writeTokenIndex 上方的不变量
-      for (const sub of pruned) await writeTokenIndex(sub);
+      // 不变量：索引先收紧再写 meta:subs；不同 token 的索引 key 互不相干，可以并行
+      await Promise.all(pruned.map((sub) => writeTokenIndex(sub)));
       await writeSubscriptions(nextSubs);
     }
-    for (const sub of nextSubs) {
-      try {
-        await kv.delete(cacheKey(sub.id));
-      } catch {
-        // ignore
-      }
-    }
+    // 源集合变化会让所有订阅缓存失效，这里一次性清掉。并行是必须的：串行 N 次 KV delete
+    // 会把「删一个源」的 PUT 拖到 N 倍往返，订阅越多用户越觉得点了删除没反应。
+    await Promise.all(nextSubs.map((sub) => kv.delete(cacheKey(sub.id)).catch(() => {})));
 
     return Promise.all(stored.map((item) => toSourceDto(item)));
   }

@@ -101,6 +101,8 @@ function stubApi(
     /** 409 撞锁时返回的 error 文案：用来确认前端按 code 判定，不按文案 */
     refreshLockedText?: string;
     state?: AppState;
+    /** 挂住保存请求：用来观察「响应还没回来」时的界面状态 */
+    saveGate?: Promise<void>;
     stateFailures?: number;
   } = {}
 ) {
@@ -129,6 +131,7 @@ function stubApi(
         baseUpdatedAt?: string;
       };
       bodies.push({ method, path, body });
+      if (options.saveGate) await options.saveGate;
       // 与 Worker 一致：别人先写过就 409，且这次不落库
       if (options.saveConflict) return jsonResponse(conflictBody, 409);
       const status = options.saveStatus ?? 200;
@@ -471,5 +474,60 @@ describe("写接口的乐观并发", () => {
     expect(screen.queryAllByText("数据已变化")).toHaveLength(0);
     // 只有进入页面的那一次 /api/state，没有多余的冲突重拉
     expect(api.stateCalls()).toHaveLength(1);
+  });
+});
+
+/**
+ * 回归：删除源以前要等 `PUT /api/sources` 回来才更新列表，而这次保存会清掉全部订阅缓存，
+ * 生产上几百毫秒到数秒都有可能，用户看到的是「点了删除没反应，过一会儿才开始刷新」。
+ * 现在确认后立即移除卡片、页头进入刷新态；失败按原位置放回，列表不能因为一次失败少一条。
+ */
+describe("删除源的即时反馈", () => {
+  it("确认删除后卡片立即消失、页头进入刷新态，不等保存响应", async () => {
+    let releaseSave: () => void = () => {};
+    const saveGate = new Promise<void>((resolve) => {
+      releaseSave = resolve;
+    });
+    const api = stubApi({ state: TWO_SOURCE_STATE, saveGate });
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "删除 示例源 A" }));
+    const confirm = await screen.findByRole("dialog");
+    fireEvent.click(within(confirm).getByRole("button", { name: "删除" }));
+
+    // 保存请求被网关挂住：卡片已经不在列表里，页头也已经切到刷新态
+    await waitFor(() => expect(screen.queryByText("示例源 A")).toBeNull());
+    expect(api.saves()).toHaveLength(1);
+    const headerRefresh = screen.getByRole("button", { name: "刷新中…" }) as HTMLButtonElement;
+    expect(headerRefresh.disabled).toBe(true);
+    // 刷新必须等落库完成，不能抢跑
+    expect(api.refreshes()).toHaveLength(0);
+
+    releaseSave();
+    await waitFor(() => expect(api.refreshes()).toHaveLength(1));
+  });
+
+  it("保存失败时把源放回原位并提示", async () => {
+    let releaseSave: () => void = () => {};
+    const saveGate = new Promise<void>((resolve) => {
+      releaseSave = resolve;
+    });
+    stubApi({ state: TWO_SOURCE_STATE, saveStatus: 500, saveGate });
+    render(
+      <>
+        <App />
+        <Toaster />
+      </>
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "删除 示例源 A" }));
+    const confirm = await screen.findByRole("dialog");
+    fireEvent.click(within(confirm).getByRole("button", { name: "删除" }));
+    await waitFor(() => expect(screen.queryByText("示例源 A")).toBeNull());
+
+    releaseSave();
+    // 落库失败：源回到列表（不能静默消失），并给出失败提示
+    await waitFor(() => expect(screen.getByText("示例源 A")).toBeTruthy());
+    expect((await screen.findAllByText("删除失败")).length).toBeGreaterThan(0);
   });
 });

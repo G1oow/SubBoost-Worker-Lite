@@ -25,6 +25,7 @@ import {
   type AppRoute,
   type ConfigSection,
 } from "./lib/routes";
+import { toSourceInput } from "./lib/source-input";
 import type {
   AppState,
   ChainOption,
@@ -112,6 +113,8 @@ export function App() {
   const [refreshing, setRefreshing] = React.useState(false);
   /** 自动刷新是否已在跑：连续保存时不再叠一轮，避免撞上服务端的刷新锁 */
   const refreshingRef = React.useRef(false);
+  /** 删除源的请求在飞：页头先切到刷新态，别让用户对着没反应的列表等 PUT */
+  const [deleting, setDeleting] = React.useState(false);
   /** 刷新期间又保存了一次：等当前这轮结束后补跑，别把后一次改动落下 */
   const autoRefreshPendingRef = React.useRef(false);
   const [route, setRoute] = React.useState<AppRoute>(() => readRouteFromHash());
@@ -493,6 +496,60 @@ export function App() {
     }
   };
 
+  /**
+   * 删除源：本地先移除卡片，再整表保存。
+   *
+   * 以前走弹窗里的 `onSave`，要等 `PUT /api/sources` 回来才更新列表；这次保存还要清掉
+   * 全部订阅缓存（见 `store.saveSources`），生产上几百毫秒到数秒都有可能，用户看到的就是
+   * 「点了删除没反应」。现在先移除、失败再放回原位，同时把页头切到刷新态——删除后本来
+   * 就要跑一轮自动刷新，进度提示不必等落库完成才出现。
+   */
+  const handleDeleteSource = async (sourceId: string): Promise<void> => {
+    if (!state) return;
+    const index = state.sources.findIndex((item) => item.id === sourceId);
+    const removed = index >= 0 ? state.sources[index] : null;
+    if (!removed) return;
+    // baseUpdatedAt 取「删除前」那份列表的版本：服务端存储里还是这一份
+    const baseUpdatedAt = latestUpdatedAt(state.sources);
+    const next = state.sources.filter((item) => item.id !== sourceId).map(toSourceInput);
+
+    setState((current) =>
+      current
+        ? { ...current, sources: current.sources.filter((item) => item.id !== sourceId) }
+        : current
+    );
+    setDeleting(true);
+    try {
+      const result = await client.send<SaveSourcesResponse>("PUT", "/api/sources", {
+        sources: next,
+        ...(baseUpdatedAt ? { baseUpdatedAt } : {}),
+      });
+      setState((current) =>
+        current
+          ? {
+              ...current,
+              sources: result.sources,
+              subscriptions: result.subscriptions ?? current.subscriptions,
+            }
+          : current
+      );
+      // 删除会改变订阅内容：保存成功后补一轮刷新，节点快照与订阅缓存一起收敛
+      void autoRefreshAfterSave().catch(() => {});
+    } catch (err) {
+      // 落库失败：按原位置放回去。列表不能因为一次失败的删除少一条
+      setState((current) => {
+        if (!current || current.sources.some((item) => item.id === sourceId)) return current;
+        const restored = [...current.sources];
+        restored.splice(Math.min(index, restored.length), 0, removed);
+        return { ...current, sources: restored };
+      });
+      handleWriteConflict(err);
+      throw err;
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   const handleReorderSources = async (ids: string[]) => {
     const result = await client.send<SourcesResponse>("PUT", "/api/sources/order", { ids });
     setState((current) => (current ? { ...current, sources: result.sources } : current));
@@ -711,7 +768,7 @@ export function App() {
         activeNav={page}
         onNavigate={navigate}
         onRefresh={state ? () => void handleRefresh().catch(() => {}) : undefined}
-        refreshing={refreshing}
+        refreshing={refreshing || deleting}
         updateNotice={updateNotice}
         onDismissUpdate={handleDismissUpdate}
       >
@@ -746,6 +803,7 @@ export function App() {
               <SourcesPanel
                 state={state}
                 onSave={handleSaveSources}
+                onDelete={handleDeleteSource}
                 onReorder={handleReorderSources}
                 onParseNodes={handleParseNodes}
                 onPreviewMonitorServers={handlePreviewMonitorServers}
