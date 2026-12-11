@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { createApiClient } from "./api-client";
+import {
+  createApiClient,
+  getApiErrorStatus,
+  isAbortError,
+  isRefreshInProgressError,
+  isTimeoutError,
+  type ApiHttpError,
+} from "./api-client";
 
 describe("createApiClient", () => {
   it("attaches the Bearer token and parses JSON", async () => {
@@ -179,5 +186,134 @@ describe("createApiClient", () => {
     });
 
     await expect(client.get("/api/state")).rejects.toThrow("请求超时");
+  });
+});
+
+describe("超时错误类型", () => {
+  /** 永不 resolve 的 fetch：只能靠计时器兜底 */
+  const hangingFetch = vi.fn(() => new Promise<Response>(() => {}));
+
+  it("超时抛 TimeoutError：isTimeoutError 为 true、isAbortError 为 false", async () => {
+    const client = createApiClient({
+      getToken: () => "t",
+      onUnauthorized: () => {},
+      fetchImpl: hangingFetch as unknown as typeof fetch,
+      timeoutMs: 10,
+    });
+
+    const error = await client.get("/api/state").catch((err: unknown) => err);
+    expect(isTimeoutError(error)).toBe(true);
+    expect(isAbortError(error)).toBe(false);
+    expect((error as Error).name).toBe("TimeoutError");
+  });
+
+  it("单次请求的 timeoutMs 覆盖客户端默认值", async () => {
+    const client = createApiClient({
+      getToken: () => "t",
+      onUnauthorized: () => {},
+      fetchImpl: hangingFetch as unknown as typeof fetch,
+      // 默认值给得很长：如果计时器用了它，这条用例会一直挂到超时
+      timeoutMs: 60_000,
+    });
+
+    const startedAt = Date.now();
+    const error = await client
+      .send("POST", "/api/refresh", undefined, { timeoutMs: 10 })
+      .catch((err: unknown) => err);
+
+    expect(isTimeoutError(error)).toBe(true);
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
+  });
+
+  it("普通失败不带 TimeoutError 标记", async () => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ error: "刷新失败" }), { status: 500 }));
+    const client = createApiClient({
+      getToken: () => "t",
+      onUnauthorized: () => {},
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+
+    const error = await client.send("POST", "/api/refresh").catch((err: unknown) => err);
+    expect(isTimeoutError(error)).toBe(false);
+    expect(isAbortError(error)).toBe(false);
+  });
+});
+
+/**
+ * P1-2：写接口的乐观并发冲突用 409 表达。调用方（`app.tsx`）必须能稳定识别它，
+ * 所以状态码与错误码要挂在抛出的错误上——靠匹配中文文案会在文案调整时静默失效。
+ */
+describe("HTTP 错误上的状态码", () => {
+  it("409 冲突：错误带 status 与 code，消息保持服务端原文", async () => {
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({ error: "数据已被其他标签页修改，请刷新后重试", code: "CONFLICT" }),
+          { status: 409, headers: { "content-type": "application/json" } }
+        )
+    );
+    const client = createApiClient({
+      getToken: () => "t",
+      onUnauthorized: () => {},
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+
+    const error = await client
+      .send("PUT", "/api/sources", { sources: [] })
+      .catch((err: unknown) => err);
+
+    expect(getApiErrorStatus(error)).toBe(409);
+    expect((error as ApiHttpError).code).toBe("CONFLICT");
+    expect((error as Error).message).toBe("数据已被其他标签页修改，请刷新后重试");
+  });
+
+  it("响应体里没有 code 时只带状态码", async () => {
+    const fetchImpl = vi.fn(
+      async () => new Response(JSON.stringify({ error: "服务暂时不可用" }), { status: 503 })
+    );
+    const client = createApiClient({
+      getToken: () => "t",
+      onUnauthorized: () => {},
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+
+    const error = await client.get("/api/state").catch((err: unknown) => err);
+
+    expect(getApiErrorStatus(error)).toBe(503);
+    expect((error as ApiHttpError).code).toBeUndefined();
+  });
+
+  it("getApiErrorStatus 对普通错误与非对象返回 null", () => {
+    expect(getApiErrorStatus(new Error("网络错误"))).toBeNull();
+    expect(getApiErrorStatus(null)).toBeNull();
+    expect(getApiErrorStatus(undefined)).toBeNull();
+    expect(getApiErrorStatus("409")).toBeNull();
+  });
+
+  it("超时仍是 TimeoutError 且没有状态码", async () => {
+    const client = createApiClient({
+      getToken: () => "t",
+      onUnauthorized: () => {},
+      fetchImpl: (() => new Promise<Response>(() => {})) as unknown as typeof fetch,
+      timeoutMs: 10,
+    });
+
+    const error = await client.get("/api/state").catch((err: unknown) => err);
+
+    expect(isTimeoutError(error)).toBe(true);
+    expect(getApiErrorStatus(error)).toBeNull();
+  });
+});
+
+describe("isRefreshInProgressError", () => {
+  const httpError = (status: number, code?: string): ApiHttpError =>
+    Object.assign(new Error("冲突"), { status, ...(code ? { code } : {}) });
+
+  it("只认 409 + REFRESH_IN_PROGRESS 的组合", () => {
+    expect(isRefreshInProgressError(httpError(409, "REFRESH_IN_PROGRESS"))).toBe(true);
+    expect(isRefreshInProgressError(httpError(409, "CONFLICT"))).toBe(false);
+    expect(isRefreshInProgressError(httpError(500, "REFRESH_IN_PROGRESS"))).toBe(false);
+    expect(isRefreshInProgressError(new Error("REFRESH_IN_PROGRESS"))).toBe(false);
+    expect(isRefreshInProgressError(null)).toBe(false);
   });
 });

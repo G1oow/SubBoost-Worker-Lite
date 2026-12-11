@@ -18,7 +18,9 @@ import { buildV2rayNInnerSubscription } from "@subboost/core/subscription/v2rayn
 import type { SubscriptionResponseInfo } from "@subboost/core/subscription/subscription-response-info";
 import type { ProxyChain } from "@subboost/core/types/config";
 import type { ParsedNode } from "@subboost/core/types/node";
+import pkg from "../package.json";
 import { sha256Hex } from "./crypto";
+import { recordMetric } from "./metrics";
 import { refreshSource, sanitizeErrorMessage, type RefreshSourceResult } from "./sources";
 import {
   isSubscriptionInfoNodeName,
@@ -33,6 +35,7 @@ import {
   ON_DEMAND_CONCURRENCY,
   ON_DEMAND_SOFT_DEADLINE_MS,
   REFRESH_CONCURRENCY,
+  REFRESH_GENERATE_CONCURRENCY,
   REFRESH_SOFT_DEADLINE_MS,
   type CacheRecord,
   type NodeRenames,
@@ -53,6 +56,13 @@ export type PipelineDeps = {
   fetchText: typeof fetchText;
   now: () => Date;
   defaultUserAgent: string;
+  /**
+   * 只用于记指标（`metrics.ts`）的可选环境。
+   *
+   * 不把 `store` 包一层「metrics store」：埋点是旁路，多绕一层反而容易让写操作被顺带包进去。
+   * 可选是因为 cron 与测试会自己拼 `PipelineDeps`，缺它时 `recordMetric` 静默 no-op。
+   */
+  env?: Env;
 };
 
 export type GenerateSubscriptionResult =
@@ -70,11 +80,13 @@ export type GetOrGenerateResult =
   | { kind: "no-nodes" };
 
 /**
- * 生成行为的缓存版本。
+ * 缓存记录的**结构/语义**版本，需要人工判断。
  *
- * 订阅 YAML 的缓存新鲜度只由哈希决定（哈希一致就直接复用旧产物），所以生成逻辑
- * 本身变化时不会自动失效：升级部署后客户端仍会拿到旧 YAML，表现为「代码改了，
- * 输出的配置没变」。生成结果有任何可见变化都把这个版本 +1。
+ * 订阅 YAML 的缓存新鲜度只由哈希决定（哈希一致就直接复用旧产物），所以缓存记录
+ * 本身变化时不会自动失效：升级部署后客户端仍会拿到旧记录，表现为「代码改了，
+ * 输出的配置没变」。与 `GENERATOR_VERSION` 的分工：那个跟着部署版本自动走，
+ * 负责「生成逻辑变了」这类每次改动都会发生的事；这个只负责「记录结构/字段语义变了」，
+ * 由人工判断，用来兜底同版本内重写生成逻辑的补丁。两者都进哈希，不要删掉任何一个。
  * 4：缓存记录里多了 `shareLinks`（`?format=b64` 的正文），旧记录缺这个字段必须重算。
  * 5：多了 `v2raynLinks`（`?format=v2rayn` 的正文），同样必须重算。
  * 6：跨源合并对信息节点改用「名称 + 内容」去重，并接入监控源（`kind: "monitor"`）；
@@ -85,8 +97,34 @@ export type GetOrGenerateResult =
  */
 export const GENERATOR_CACHE_VERSION = 7;
 
-export async function computeConfigHash(config: Record<string, unknown>): Promise<string> {
-  return sha256Hex(stableJsonStringify({ generator: GENERATOR_CACHE_VERSION, config }));
+/**
+ * 生成器的部署版本，直接取 `worker/package.json` 的 `version`。
+ *
+ * 生成逻辑几乎每次改动都会动，靠人记得 bump 常量不可靠——漏 bump 的表现是
+ * 「代码改了、客户端还拿旧 YAML」，排查成本极高。仓库规范本来就要求每次改动都升
+ * 版本号，这里直接复用它，让「部署即失效」。
+ *
+ * 不要改回手写字面量：版本号一旦与部署脱钩，这个机制就退化回手工常量。
+ */
+export const GENERATOR_VERSION: string = pkg.version;
+
+/**
+ * 配置级哈希：配置 + 生成器版本。
+ *
+ * `generatorVersion` 进哈希是「部署即失效」的关键：生成逻辑改了但哈希不变时，
+ * 客户端会一直拿到旧产物。默认取部署版本，只有测试才需要显式覆盖。
+ */
+export async function computeConfigHash(
+  config: Record<string, unknown>,
+  generatorVersion: string = GENERATOR_VERSION
+): Promise<string> {
+  return sha256Hex(
+    stableJsonStringify({
+      generator: GENERATOR_CACHE_VERSION,
+      generatorVersion,
+      config,
+    })
+  );
 }
 
 /**
@@ -100,17 +138,22 @@ export async function computeConfigHash(config: Record<string, unknown>): Promis
  *
  * `monitorDigest` 同理：监控源的内容只随上游流量变化，配置本身一个字都不改。
  * 不把它算进哈希，定时刷新拉到新流量后客户端会一直拿到第一次生成的旧数字。
+ *
+ * `generatorVersion` 是部署版本（默认 `GENERATOR_VERSION`）：部署一次就换一次哈希，
+ * 不需要任何人记得 bump 常量。只有测试才显式传值。
  */
 export async function computeSubscriptionCacheHash(
   config: Record<string, unknown>,
   sub: Pick<StoredSubscription, "sourceIds" | "chainIds"> & {
     sourceMode?: SubscriptionSourceMode;
   },
-  monitorDigest = ""
+  monitorDigest = "",
+  generatorVersion: string = GENERATOR_VERSION
 ): Promise<string> {
   return sha256Hex(
     stableJsonStringify({
       generator: GENERATOR_CACHE_VERSION,
+      generatorVersion,
       config,
       sourceMode: resolveSourceMode(sub),
       sourceIds: [...(sub.sourceIds ?? [])].sort(),
@@ -389,23 +432,32 @@ export async function generateSubscription(
   sub: StoredSubscription,
   opts: {
     onDemand: boolean;
-    // 调用方已读过配置时直接传入，避免同一次请求里重复读 KV
+    /**
+     * 调用方已读过的数据直接传入：一轮刷新里 M 条订阅共用同一份配置、源列表与全源快照，
+     * 不必每条订阅各读一遍 KV。按需生成不传，仍按 targets 现场读/补快照。
+     */
     config?: Record<string, unknown>;
+    sources?: SourceDto[];
+    /** 按源 id 预读的快照；缺省时按 targets 批量现读 */
+    snapshots?: Map<string, SnapshotRecord | null>;
   }
 ): Promise<GenerateSubscriptionResult> {
   const { store } = deps;
   // 配置要先读：链是订阅级选择，得先知道这个订阅挂了哪些链，才能把它们的源并进目标集合
   const config = opts.config ?? (await store.getConfig()).config;
   const chains = selectSubscriptionChains(config, sub);
-  const sources = await store.listSources();
+  const sources = opts.sources ?? (await store.listSources());
   const targets = targetSources(sub, sources, collectChainSourceIds(chains));
   const deadline = opts.onDemand
     ? deps.now().getTime() + ON_DEMAND_SOFT_DEADLINE_MS
     : Number.POSITIVE_INFINITY;
 
-  // 一次批量读拿到全部快照（N 个源只消耗 ⌈N/100⌉ 次 KV 操作），
-  // 避免原来是 N 次串行往返。
-  const existing = await store.getSnapshots(targets.map((source) => source.id));
+  // 一次批量读拿到全部快照（N 个源只消耗 ⌈N/100⌉ 次 KV 操作）；刷新路径直接吃预读结果，
+  // 避免每条订阅各读一遍。按需路径不预读：缺快照要现场补齐，不能吃旧数据。
+  const preloadedSnapshots = opts.snapshots;
+  const existing = preloadedSnapshots
+    ? targets.map((source) => preloadedSnapshots.get(source.id) ?? null)
+    : await store.getSnapshots(targets.map((source) => source.id));
 
   // 缺快照且允许按需抓取时并发补齐：串行抓取会让客户端一直等到超时。
   // 单个源失败不阻塞整体，用已有快照继续出结果。
@@ -646,14 +698,18 @@ async function getOrGenerateForStored(
   sub: StoredSubscription
 ): Promise<GetOrGenerateResult> {
   const { store } = deps;
-  const { config } = await store.getConfig();
+  // 订阅拉取的热路径：配置、源摘要、缓存互不依赖，一起发出去，少两轮串行 KV 往返。
+  const [{ config }, summaries, cached] = await Promise.all([
+    store.getConfig(),
+    store.listSourceSummaries(),
+    store.getCache(sub.id),
+  ]);
 
   // 监控源的流量不体现在配置里：哈希必须带上快照新鲜度，否则定时刷新拉到新数字后
   // 缓存永远命中，客户端会一直拿到第一次生成的剩余流量。
   //
   // 只有「没有 remote 源、也没有 monitor 源」时才真的不需要快照：纯手动源订阅既不聚合
   // subscription-userinfo，也没有监控摘要，读快照纯属白花 KV 往返。
-  const summaries = await store.listSourceSummaries();
   const targets = targetSources(sub, summaries, []);
   const needsSnapshots = targets.some(
     (source) => source.kind === "remote" || source.kind === "monitor"
@@ -664,7 +720,6 @@ async function getOrGenerateForStored(
   const monitorDigest = buildMonitorDigest(targets, snapshots);
 
   const configHash = await computeSubscriptionCacheHash(config, sub, monitorDigest);
-  const cached = await store.getCache(sub.id);
   if (cached && cached.configHash === configHash) {
     return {
       kind: "ok",
@@ -715,6 +770,13 @@ async function recordGenerationError(
   subscriptionId: string,
   err: unknown
 ): Promise<void> {
+  /*
+   * 归到 `generate`：这是本函数唯一的调用点（`getOrGenerateForStored` 里包着
+   * `generateSubscription` 的 catch）能给出的最贴近上下文——上游解析失败在 `refreshSource`
+   * 里已经转成结果对象、不会抛到这里，而 `putCache` 写失败与生成失败在同一个 try 里、
+   * 没有更细的信号可以区分。硬猜 `parse` / `cache` 只会让归因失真，统一记 `generate`。
+   */
+  recordMetric(deps.env, { name: "generation-error", stage: "generate" });
   try {
     const message = sanitizeErrorMessage(err instanceof Error ? err.message : String(err));
     const status = await deps.store.getStatus();
@@ -739,6 +801,15 @@ async function recordGenerationError(
   }
 }
 
+/**
+ * 单次抓取的超时上限：即使整轮刷新还剩很多预算，也不让一个慢源吃掉全部时间。
+ * 取与按需生成同量级的值，保证「一轮刷新里单个源最多占 20 秒」。
+ *
+ * 没有这个上限时，剩余预算（最坏 12 分钟）会被原样塞进一次抓取，
+ * 第一个慢源就能把整轮拖到软截止之后，后面的源全部拿不到机会。
+ */
+export const REFRESH_FETCH_TIMEOUT_CEILING_MS = ON_DEMAND_SOFT_DEADLINE_MS;
+
 export async function refreshAll(
   deps: PipelineDeps,
   opts: { trigger: "cron" | "manual" }
@@ -754,23 +825,39 @@ export async function refreshAll(
   let previous: StatusRecord | null = null;
 
   try {
+    // 上一轮状态要先拿到：整轮失败时 catch 依赖它的 lastSuccessAt，不能和后续读合并成
+    // 一个 Promise.all（任一读失败会让已完成的状态结果一起丢掉）。
     previous = await store.getStatus();
-    const sources = await store.listSources();
-    const subs = await store.listStoredSubscriptions();
+    // 源列表与订阅列表互不依赖：一起读，刷新启动少一轮串行往返
+    const [sources, subs] = await Promise.all([
+      store.listSources(),
+      store.listStoredSubscriptions(),
+    ]);
     const enabled = sources.filter((source) => source.enabled);
 
     const sourceResults = await runWithConcurrency(
       REFRESH_CONCURRENCY,
       enabled,
       async (source): Promise<RefreshSourceResult> => {
-        if (deps.now().getTime() > deadline) {
+        const remainingMs = deadline - deps.now().getTime();
+        // 预算耗尽就完全不发起抓取：软截止只能在「开始下一个源」时生效，
+        // 放行一次完整抓取等于让这一轮继续穿透预算
+        if (remainingMs <= 0) {
           return { ok: false, error: "deadline-exceeded" };
         }
-        const result = await refreshSource(source, {
-          fetchText: deps.fetchText,
-          defaultUserAgent: deps.defaultUserAgent,
-          now: deps.now,
-        });
+        const result = await refreshSource(
+          source,
+          {
+            fetchText: deps.fetchText,
+            defaultUserAgent: deps.defaultUserAgent,
+            now: deps.now,
+          },
+          {
+            // 剩余预算与单源上限取小：重试会成倍消耗预算，这里只允许一次尝试
+            timeoutMs: Math.min(remainingMs, REFRESH_FETCH_TIMEOUT_CEILING_MS),
+            maxRetries: 0,
+          }
+        );
         if (result.ok) {
           try {
             await store.putSnapshot(result.snapshot);
@@ -790,38 +877,58 @@ export async function refreshAll(
       return { sourceId: source.id, ok: false, error: result.error };
     });
 
-    const subscriptionStatuses: SubscriptionRefreshStatus[] = [];
-    for (const sub of subs) {
-      try {
-        const generated = await generateSubscription(deps, sub, { onDemand: false });
-        if (generated.kind === "ok") {
-          subscriptionStatuses.push({
-            subscriptionId: sub.id,
-            ok: true,
-            nodeCount: generated.cache.nodeCount,
+    // 一轮刷新只读一次配置与全源快照，再交给每条订阅：以前 M 条订阅各自 getConfig /
+    // listSources / getSnapshots，光重复读 KV 就是 3M 次往返，订阅越多越慢。
+    // 读失败降级为 undefined，让各订阅按原路径自己读、自己报错，不把整轮刷新拖成失败。
+    let config: Record<string, unknown> | undefined;
+    try {
+      config = (await store.getConfig()).config;
+    } catch {
+      config = undefined;
+    }
+    // 必须在源抓取之后读：这一轮刚写进去的快照才是订阅该用的版本
+    let snapshotById: Map<string, SnapshotRecord | null> | undefined;
+    try {
+      const list = await store.getSnapshots(sources.map((source) => source.id));
+      snapshotById = new Map(sources.map((source, index) => [source.id, list[index] ?? null]));
+    } catch {
+      snapshotById = undefined;
+    }
+
+    // 订阅之间没有共享写入（每条写自己的 cache key），并发生成只压缩 wall time；
+    // runWithConcurrency 保序，状态列表仍按存储顺序输出。
+    const subscriptionStatuses = await runWithConcurrency(
+      REFRESH_GENERATE_CONCURRENCY,
+      subs,
+      async (sub): Promise<SubscriptionRefreshStatus> => {
+        try {
+          const generated = await generateSubscription(deps, sub, {
+            onDemand: false,
+            ...(config ? { config } : {}),
+            sources,
+            ...(snapshotById ? { snapshots: snapshotById } : {}),
           });
-        } else {
-          subscriptionStatuses.push({
+          if (generated.kind === "ok") {
+            return { subscriptionId: sub.id, ok: true, nodeCount: generated.cache.nodeCount };
+          }
+          return { subscriptionId: sub.id, ok: false, error: "no-nodes" };
+        } catch (err) {
+          return {
             subscriptionId: sub.id,
             ok: false,
-            error: "no-nodes",
-          });
+            error: sanitizeErrorMessage(err instanceof Error ? err.message : String(err)),
+          };
         }
-      } catch (err) {
-        subscriptionStatuses.push({
-          subscriptionId: sub.id,
-          ok: false,
-          error: sanitizeErrorMessage(err instanceof Error ? err.message : String(err)),
-        });
       }
-    }
+    );
 
     const allOk =
       sourceStatuses.every((item) => item.ok) && subscriptionStatuses.every((item) => item.ok);
+    const durationMs = Math.max(0, deps.now().getTime() - startedMs);
     const status: StatusRecord = {
       lastRunAt: startedAt.toISOString(),
       lastTrigger: opts.trigger,
-      durationMs: Math.max(0, deps.now().getTime() - startedMs),
+      durationMs,
       ok: allOk,
       ...(allOk
         ? { lastSuccessAt: startedAt.toISOString() }
@@ -832,14 +939,17 @@ export async function refreshAll(
       subscriptions: subscriptionStatuses,
     };
     await store.putStatus(status);
+    // 收尾才记：只有完整跑完的一轮才有「成功率」含义，中途 skipped（锁被占）不记
+    recordMetric(deps.env, { name: "refresh", trigger: opts.trigger, ok: allOk, durationMs });
     return { status };
   } catch (err) {
     const message = sanitizeErrorMessage(err instanceof Error ? err.message : String(err));
+    const durationMs = Math.max(0, deps.now().getTime() - startedMs);
     try {
       await store.putStatus({
         lastRunAt: startedAt.toISOString(),
         lastTrigger: opts.trigger,
-        durationMs: Math.max(0, deps.now().getTime() - startedMs),
+        durationMs,
         ok: false,
         error: message,
         ...(previous?.lastSuccessAt ? { lastSuccessAt: previous.lastSuccessAt } : {}),
@@ -849,6 +959,8 @@ export async function refreshAll(
     } catch {
       // 状态写入失败不应掩盖原始错误
     }
+    // 失败路径同样落一个点：刷新「静默不再更新」只能靠失败率曲线发现
+    recordMetric(deps.env, { name: "refresh", trigger: opts.trigger, ok: false, durationMs });
     throw err;
   } finally {
     await store.releaseLock(owner);

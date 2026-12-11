@@ -106,4 +106,10 @@ describe("buildWorkerDeps", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("给 cron 刷新传入 env，定时任务才记得到指标", async () => {
+    const { env } = createEnv();
+    // cron 不经过 router，env 只能在 index 这里接上；漏掉时整条定时刷新静默无点位
+    expect(buildWorkerDeps(env).pipeline?.env).toBe(env);
+  });
 });

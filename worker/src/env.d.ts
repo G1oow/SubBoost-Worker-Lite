@@ -26,6 +26,20 @@ interface ExecutionContext {
   passThroughOnException(): void;
 }
 
+/**
+ * Analytics Engine 数据集的最小写入面（只声明 `worker/src/metrics.ts` 用到的部分）。
+ *
+ * 不引 `@cloudflare/workers-types` 的理由同上：整套类型会和被 import 的 `packages/core`
+ * 冲突。这里只按官方 `writeDataPoint` 的形状声明，运行时由绑定提供实现。
+ */
+interface AnalyticsEngineDataset {
+  writeDataPoint(event: {
+    blobs?: string[];
+    doubles?: number[];
+    indexes?: string[];
+  }): void;
+}
+
 interface ScheduledController {
   readonly cron: string;
 }
@@ -55,4 +69,8 @@ interface Env {
   RATE_LIMITER_AUTH?: {
     limit(options: { key: string }): Promise<{ success: boolean }>;
   };
+  // binding：Analytics Engine 指标数据集（可选，见 `worker/src/metrics.ts`）。
+  // 刻意不写进 wrangler.jsonc：数据集要先在账号里建好，绑进配置会让「没配也能跑」变成部署失败。
+  // 缺失时 recordMetric 静默 no-op，调用方不要假设它存在。
+  ANALYTICS?: AnalyticsEngineDataset;
 }

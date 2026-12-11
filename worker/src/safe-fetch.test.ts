@@ -4,6 +4,7 @@ import {
   ResponseTooLargeError,
   TooManyRedirectsError,
   fetchText,
+  resolveAttemptTimeoutMs,
 } from "./safe-fetch";
 
 const noSleep = async () => {};
@@ -196,5 +197,65 @@ describe("fetchText", () => {
       )
     ).rejects.toBeInstanceOf(ResponseTooLargeError);
     expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("resolveAttemptTimeoutMs", () => {
+  it("剩余预算原样作为本次尝试的超时", () => {
+    expect(resolveAttemptTimeoutMs(10_000, 5_000)).toBe(5_000);
+  });
+
+  it("预算恰好用完时返回 null", () => {
+    expect(resolveAttemptTimeoutMs(5_000, 5_000)).toBeNull();
+  });
+
+  it("已经超时的负数剩余同样返回 null", () => {
+    expect(resolveAttemptTimeoutMs(5_000, 7_000)).toBeNull();
+  });
+
+  it("超时值随剩余预算收缩，不会被放大成固定值", () => {
+    // 上限由调用方（pipeline 的单源上限）截断，这里只保证换算本身是线性的
+    expect(resolveAttemptTimeoutMs(5_000, 4_999)).toBe(1);
+    expect(resolveAttemptTimeoutMs(5_000, 1_000)).toBe(4_000);
+  });
+});
+
+describe("fetchText 的总预算语义", () => {
+  it("重试共享同一份总预算，不会放大成 (maxRetries + 1) × timeoutMs", async () => {
+    // 上游持续 503。预算 1200ms 装得下一次退避（1000ms）但装不下第二次（2000ms），
+    // 抓取应当在预算内收尾，而不是把 (maxRetries + 1) 次尝试各等一份 timeoutMs 跑完。
+    const fetchImpl = vi.fn(async () => new Response("busy", { status: 503 }));
+    const startedAt = Date.now();
+    // 用真实等待模拟退避耗时，否则「预算」与「耗时」完全脱钩，断言失去意义
+    const slowSleep = async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 300));
+    };
+    const result = await fetchText(
+      "https://example.com/busy",
+      { userAgent: "test-agent", timeoutMs: 1200, maxRetries: 3 },
+      { fetchImpl: fetchImpl as unknown as typeof fetch, sleep: slowSleep }
+    );
+    const elapsedMs = Date.now() - startedAt;
+
+    expect(result.status).toBe(503);
+    // 预算耗尽后不再发起新尝试：4 次是旧语义（(3 + 1) 次各拿一份 timeoutMs）
+    expect(fetchImpl.mock.calls.length).toBeLessThan(4);
+    // 总耗时被总预算卡住，而不是 (maxRetries + 1) × timeoutMs
+    expect(elapsedMs).toBeLessThan(1200);
+  });
+
+  it("退避装不进剩余预算时不再等待，直接把上游响应交回去", async () => {
+    const fetchImpl = vi.fn(async () => new Response("busy", { status: 503 }));
+    const sleep = vi.fn(async () => {});
+    // 退避第一次是 1000ms，远大于 120ms 的总预算
+    const result = await fetchText(
+      "https://example.com/busy",
+      { userAgent: "test-agent", timeoutMs: 120, maxRetries: 3 },
+      { fetchImpl: fetchImpl as unknown as typeof fetch, sleep }
+    );
+    expect(result.status).toBe(503);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    // 预算装不下退避时连 sleep 都不该调用，否则白等一轮再返回同样的结果
+    expect(sleep).not.toHaveBeenCalled();
   });
 });

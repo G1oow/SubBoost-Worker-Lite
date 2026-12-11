@@ -87,11 +87,30 @@ describe("router auth", () => {
     const response = await route(apiRequest("/api/state"), h.env, h.deps);
     expect(response.status).toBe(200);
     const body = (await response.json()) as Record<string, unknown>;
-    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.13.0" });
+    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.13.7" });
     expect(body.configIsDefault).toBe(true);
     expect(body.status).toBeNull();
     expect(body.statusStaleAfterMs).toBe(24 * 60 * 60 * 1000);
+    expect(body.refreshInProgress).toBe(false);
     expect(response.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it("reports refreshInProgress while the refresh lock is held", async () => {
+    const h = createHarness();
+    await h.store.acquireLock("someone-else");
+    const response = await route(apiRequest("/api/state"), h.env, h.deps);
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as Record<string, unknown>;
+    expect(body.refreshInProgress).toBe(true);
+  });
+
+  it("keeps /api/state readable when reading the refresh lock throws", async () => {
+    const h = createHarness();
+    vi.spyOn(h.store, "getLockOwner").mockRejectedValueOnce(new Error("kv unavailable"));
+    const response = await route(apiRequest("/api/state"), h.env, h.deps);
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as Record<string, unknown>;
+    expect(body.refreshInProgress).toBe(false);
   });
 });
 
@@ -1817,5 +1836,141 @@ describe("router 订阅入口限流与负缓存", () => {
     expect(blocked.status).toBe(429);
     expect(await blocked.text()).toBe("Too many requests");
     expect(Number(blocked.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe("router 写接口乐观并发（baseUpdatedAt）", () => {
+  const STALE = "2026-01-01T00:00:00.000Z";
+
+  function putSources(h: Harness, body: unknown): Promise<Response> {
+    return route(
+      apiRequest("/api/sources", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+      h.env,
+      h.deps
+    );
+  }
+
+  function patchSubscription(h: Harness, id: string, body: unknown): Promise<Response> {
+    return route(
+      apiRequest(`/api/subscriptions/${id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+      h.env,
+      h.deps
+    );
+  }
+
+  it("PUT /api/sources：过期的 baseUpdatedAt → 409 CONFLICT，且没有写入", async () => {
+    const h = createHarness();
+    const created = await putSources(h, {
+      sources: [{ name: "a", kind: "manual", manualText: SS }],
+    });
+    expect(created.status).toBe(200);
+    const { sources } = (await created.json()) as { sources: Array<{ id: string }> };
+    const before = JSON.stringify(await h.store.listStoredSources());
+
+    const conflict = await putSources(h, {
+      sources: [{ id: sources[0].id, name: "a2", kind: "manual", manualText: SS }],
+      baseUpdatedAt: STALE,
+    });
+
+    expect(conflict.status).toBe(409);
+    expect(await conflict.json()).toEqual({
+      error: "数据已被其他标签页修改，请刷新后重试",
+      code: "CONFLICT",
+    });
+    expect(JSON.stringify(await h.store.listStoredSources())).toBe(before);
+  });
+
+  it("PUT /api/sources：当前值 → 200，字段缺省 → 200", async () => {
+    const h = createHarness();
+    const created = await putSources(h, {
+      sources: [{ name: "a", kind: "manual", manualText: SS }],
+    });
+    const { sources } = (await created.json()) as { sources: Array<{ id: string; updatedAt: string }> };
+
+    const current = await putSources(h, {
+      sources: [{ id: sources[0].id, name: "a2", kind: "manual", manualText: SS }],
+      baseUpdatedAt: sources[0].updatedAt,
+    });
+    expect(current.status).toBe(200);
+
+    // 老客户端不带这个字段：保持旧行为
+    const legacy = await putSources(h, {
+      sources: [{ name: "b", kind: "manual", manualText: SS }],
+    });
+    expect(legacy.status).toBe(200);
+  });
+
+  it("PUT /api/sources：baseUpdatedAt 不是非空字符串 → 400 VALIDATION_ERROR", async () => {
+    const h = createHarness();
+    for (const baseUpdatedAt of [123, null, "", {}]) {
+      const response = await putSources(h, { sources: [], baseUpdatedAt });
+      expect(response.status, `baseUpdatedAt=${JSON.stringify(baseUpdatedAt)}`).toBe(400);
+      expect(await response.json()).toMatchObject({ code: "VALIDATION_ERROR" });
+    }
+  });
+
+  it("PATCH /api/subscriptions/:id：过期 → 409 CONFLICT 且记录没变，当前值 → 200，缺省 → 200", async () => {
+    const h = createHarness();
+    const created = await route(
+      apiRequest("/api/subscriptions", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "default" }),
+      }),
+      h.env,
+      h.deps
+    );
+    const { subscription } = (await created.json()) as {
+      subscription: { id: string; updatedAt: string };
+    };
+    const before = JSON.stringify(await h.store.listStoredSubscriptions());
+
+    const conflict = await patchSubscription(h, subscription.id, {
+      name: "changed",
+      baseUpdatedAt: STALE,
+    });
+    expect(conflict.status).toBe(409);
+    expect(await conflict.json()).toMatchObject({ code: "CONFLICT" });
+    expect(JSON.stringify(await h.store.listStoredSubscriptions())).toBe(before);
+
+    const current = await patchSubscription(h, subscription.id, {
+      name: "changed",
+      baseUpdatedAt: subscription.updatedAt,
+    });
+    expect(current.status).toBe(200);
+    expect((await current.json()) as { subscription: { name: string } }).toMatchObject({
+      subscription: { name: "changed" },
+    });
+
+    const legacy = await patchSubscription(h, subscription.id, { name: "changed-again" });
+    expect(legacy.status).toBe(200);
+  });
+
+  it("PATCH /api/subscriptions/:id：baseUpdatedAt 不是非空字符串 → 400 VALIDATION_ERROR", async () => {
+    const h = createHarness();
+    const created = await route(
+      apiRequest("/api/subscriptions", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "default" }),
+      }),
+      h.env,
+      h.deps
+    );
+    const { subscription } = (await created.json()) as { subscription: { id: string } };
+
+    for (const baseUpdatedAt of [123, null, ""]) {
+      const response = await patchSubscription(h, subscription.id, { name: "x", baseUpdatedAt });
+      expect(response.status, `baseUpdatedAt=${JSON.stringify(baseUpdatedAt)}`).toBe(400);
+      expect(await response.json()).toMatchObject({ code: "VALIDATION_ERROR" });
+    }
   });
 });

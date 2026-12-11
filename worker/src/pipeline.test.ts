@@ -1,13 +1,16 @@
 import yaml from "js-yaml";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import pkg from "../package.json";
 import {
   buildCacheETag,
   computeConfigHash,
   computeSubscriptionCacheHash,
   generateSubscription,
+  GENERATOR_VERSION,
   getOrGenerateSubscription,
   normalizeConfigForGeneration,
   previewConfig,
+  REFRESH_FETCH_TIMEOUT_CEILING_MS,
   refreshAll,
   type PipelineDeps,
 } from "./pipeline";
@@ -794,6 +797,63 @@ describe("refreshAll", () => {
     expect(bStatus?.error).toBe("deadline-exceeded");
   });
 
+  it("cron 路径把剩余预算收紧到单源上限并关闭重试", async () => {
+    const t0 = Date.parse("2026-10-12T00:00:00.000Z");
+    // now() 调用顺序：owner、startedAt、源 a 的剩余预算（远大于单源上限）
+    h.clock.set([t0, t0, t0 + 1000]);
+    const budgets: Array<{ timeoutMs?: number; maxRetries?: number }> = [];
+    h.deps.fetchText = (async (url: string, options: { timeoutMs?: number; maxRetries?: number }) => {
+      budgets.push(options);
+      return okResponse(base64Subscription([ssNode(url, 8388)]));
+    }) as unknown as PipelineDeps["fetchText"];
+
+    await h.store.saveSources([{ name: "a", kind: "remote", url: "https://a.example.com/sub" }]);
+    const result = await refreshAll(h.deps, { trigger: "cron" });
+    expect("status" in result).toBe(true);
+
+    // 剩余预算是分钟量级，单源抓取必须被截断到上限，否则一个慢源能吃掉整轮
+    expect(budgets).toHaveLength(1);
+    expect(budgets[0].timeoutMs).toBe(REFRESH_FETCH_TIMEOUT_CEILING_MS);
+    expect(budgets[0].timeoutMs).toBeLessThanOrEqual(REFRESH_FETCH_TIMEOUT_CEILING_MS);
+    // 重试会成倍消耗预算，cron 路径只允许一次尝试
+    expect(budgets[0].maxRetries).toBe(0);
+  });
+
+  it("预算耗尽后剩余源一次抓取都不发起", async () => {
+    const t0 = Date.parse("2026-10-12T00:00:00.000Z");
+    const overDeadline = t0 + REFRESH_SOFT_DEADLINE_MS + 60 * 1000;
+    // 前两次取时钟是锁 owner 与 startedAt，第三次是源 a 的剩余预算；之后一律越过软截止，
+    // 这样断言与源数量、并发交错顺序都无关
+    let clockCalls = 0;
+    h.deps.now = () => {
+      clockCalls += 1;
+      if (clockCalls <= 2) return new Date(t0);
+      return new Date(clockCalls === 3 ? t0 + 1000 : overDeadline);
+    };
+    const fetched: string[] = [];
+    h.deps.fetchText = (async (url: string) => {
+      fetched.push(url);
+      return okResponse(base64Subscription([ssNode(url, 8388)]));
+    }) as unknown as PipelineDeps["fetchText"];
+
+    const sources = await h.store.saveSources([
+      { name: "a", kind: "remote", url: "https://a.example.com/sub" },
+      { name: "b", kind: "remote", url: "https://b.example.com/sub" },
+      { name: "c", kind: "remote", url: "https://c.example.com/sub" },
+    ]);
+    const result = await refreshAll(h.deps, { trigger: "manual" });
+    expect("status" in result).toBe(true);
+    if (!("status" in result)) return;
+
+    // 只有预算内的源 a 发起了抓取；b/c 连一次请求都不该发出
+    expect(fetched).toEqual(["https://a.example.com/sub"]);
+    for (const source of sources.slice(1)) {
+      const status = result.status.sources.find((item) => item.sourceId === source.id);
+      expect(status?.ok).toBe(false);
+      expect(status?.error).toBe("deadline-exceeded");
+    }
+  });
+
   it("aggregates userinfo only when every remote source provides all fields", async () => {
     h.deps.fetchText = (async (url: string) => {
       if (url === "https://a.example.com/sub") {
@@ -937,6 +997,34 @@ describe("refreshAll", () => {
     expect(current).not.toBe(await computeConfigHash(config));
   });
 
+  it("GENERATOR_VERSION 取自 worker/package.json 的 version", () => {
+    // 手写字面量会让「部署即失效」退化回手工常量，这里钉住来源
+    expect(GENERATOR_VERSION).toBe(pkg.version);
+  });
+
+  it("generatorVersion 参与配置级哈希", async () => {
+    const { config } = await h.store.getConfig();
+    const v1 = await computeConfigHash(config, "1.0.0");
+    const v2 = await computeConfigHash(config, "1.0.1");
+    expect(v1).not.toBe(v2);
+    // 同版本必须稳定：否则每次请求都判不命中，缓存形同虚设
+    expect(await computeConfigHash(config, "1.0.0")).toBe(v1);
+    // 不传时走部署版本，与显式传同一个值等价
+    expect(await computeConfigHash(config)).toBe(await computeConfigHash(config, GENERATOR_VERSION));
+  });
+
+  it("generatorVersion 参与订阅级哈希", async () => {
+    const { config } = await h.store.getConfig();
+    const sub = { sourceIds: [] as string[], chainIds: [] as string[] };
+    const v1 = await computeSubscriptionCacheHash(config, sub, "", "1.0.0");
+    const v2 = await computeSubscriptionCacheHash(config, sub, "", "1.0.1");
+    expect(v1).not.toBe(v2);
+    expect(await computeSubscriptionCacheHash(config, sub, "", "1.0.0")).toBe(v1);
+    expect(await computeSubscriptionCacheHash(config, sub)).toBe(
+      await computeSubscriptionCacheHash(config, sub, "", GENERATOR_VERSION)
+    );
+  });
+
   it("升级前只按配置哈希留下的旧缓存不再复用", async () => {
     await h.store.saveSources([{ name: "m", kind: "manual", manualText: ssNode("m", 8388) }]);
     const { token } = await h.store.createSubscription({ name: "s", sourceIds: [] });
@@ -954,6 +1042,52 @@ describe("refreshAll", () => {
     if (second.kind !== "ok") return;
     expect(second.cache.yaml).not.toBe("legacy: true");
     expect(second.cache.configHash).toBe(await computeSubscriptionCacheHash(config, second.sub));
+  });
+
+  it("M 条订阅共用同一份配置、源列表与全源快照", async () => {
+    const [source] = await h.store.saveSources([
+      { name: "m", kind: "manual", manualText: ssNode("m", 8388) },
+    ]);
+    await h.store.createSubscription({ name: "sub-a", sourceIds: [source.id], sourceMode: "explicit" });
+    await h.store.createSubscription({ name: "sub-b", sourceIds: [source.id], sourceMode: "explicit" });
+
+    const listSources = vi.spyOn(h.store, "listSources");
+    const getConfig = vi.spyOn(h.store, "getConfig");
+    const getSnapshots = vi.spyOn(h.store, "getSnapshots");
+
+    const result = await refreshAll(h.deps, { trigger: "manual" });
+    expect("status" in result).toBe(true);
+    if (!("status" in result)) return;
+    expect(result.status.ok).toBe(true);
+    expect(result.status.subscriptions).toHaveLength(2);
+    expect(result.status.subscriptions.every((item) => item.ok)).toBe(true);
+    // runWithConcurrency 保序：状态列表仍按存储顺序
+    expect(result.status.subscriptions.map((item) => item.subscriptionId)).toEqual(
+      (await h.store.listStoredSubscriptions()).map((item) => item.id)
+    );
+    // 以前是 3 / 2 / 2（refreshAll 读一次源，每条订阅再各读一遍）：现在共用预读的那一份
+
+    expect(listSources).toHaveBeenCalledTimes(1);
+    expect(getConfig).toHaveBeenCalledTimes(1);
+    expect(getSnapshots).toHaveBeenCalledTimes(1);
+  });
+
+  it("预读快照失败时退回逐条读，订阅仍然生成", async () => {
+    const [source] = await h.store.saveSources([
+      { name: "m", kind: "manual", manualText: ssNode("m", 8388) },
+    ]);
+    await h.store.createSubscription({ name: "sub", sourceIds: [source.id], sourceMode: "explicit" });
+    const getSnapshots = vi
+      .spyOn(h.store, "getSnapshots")
+      .mockRejectedValueOnce(new Error("kv unavailable"));
+
+    const result = await refreshAll(h.deps, { trigger: "manual" });
+    expect("status" in result).toBe(true);
+    if (!("status" in result)) return;
+    expect(result.status.subscriptions).toHaveLength(1);
+    expect(result.status.subscriptions[0].ok).toBe(true);
+    // 预读失败 1 次 + 订阅自己回退读 1 次
+    expect(getSnapshots).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -1056,9 +1190,10 @@ describe("cache-hit path stays cheap", () => {
     const used = h.kv.operationCount - before;
 
     expect(result.kind).toBe("ok");
-    // 与源数量无关：tokidx + subs + config + cache + sources = 5。
+    // 与源数量无关：tokidx + config + cache + sources = 4。
+    // 索引内联了整条订阅记录，不再为校验 tokenHash 去读整张 meta:subs。
     // 全 manual 源时 resolveCachedInfo 会提前返回，连快照都不读。
-    expect(used).toBe(5);
+    expect(used).toBe(4);
   });
 
 
@@ -1085,8 +1220,8 @@ describe("cache-hit path stays cheap", () => {
 
     expect(second.kind).toBe("ok");
     if (second.kind !== "ok") return;
-    // 12 个 remote 源仍然只是 6 次操作（快照走一次批量读），不随源数量线性增长
-    expect(used).toBe(6);
+    // 12 个 remote 源仍然只是 5 次操作（快照走一次批量读），不随源数量线性增长
+    expect(used).toBe(5);
     expect(second.info).toEqual({ upload: 12, download: 24, total: 36 });
   });
   it("reads all snapshots with a single bulk KV operation", async () => {

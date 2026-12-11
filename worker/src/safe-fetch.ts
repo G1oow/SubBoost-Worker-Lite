@@ -1,3 +1,10 @@
+/**
+ * 带 SSRF 防护与体积上限的文本抓取。
+ *
+ * `timeoutMs` 是**整次调用的总预算**：重试与退避都从同一个预算里扣。早期语义是
+ * 「每次尝试各拿一份」，最坏耗时因此放大成 `(maxRetries + 1) × timeoutMs`，
+ * cron 路径正是被这个放大效应穿透了整轮刷新的软截止。
+ */
 import { validatePublicHttpUrl } from "./ssrf";
 
 export class FetchBlockedError extends Error {
@@ -28,6 +35,7 @@ export type SafeFetchDeps = {
 
 export type SafeFetchOptions = {
   userAgent: string;
+  /** 整次调用的总预算（含重试与退避），不是每次尝试的超时 */
   timeoutMs?: number;
   maxRedirects?: number;
   maxBytes?: number;
@@ -56,6 +64,20 @@ const ACCEPT_HEADER = "text/plain, application/yaml, application/x-yaml, */*;q=0
 
 function isAbortError(err: unknown): boolean {
   return Boolean(err) && typeof err === "object" && (err as { name?: string }).name === "AbortError";
+}
+
+/**
+ * 把「总预算截止时间」换算成本次尝试可用的超时。
+ *
+ * `fetchText` 的 `timeoutMs` 是整次调用的总预算，重试与退避都从同一个预算里扣，
+ * 否则最坏耗时会变成 `(maxRetries + 1) × timeoutMs`——cron 路径正是被这个放大效应
+ * 穿透了 12 分钟软截止。
+ *
+ * 返回 `null` 表示预算已耗尽，调用方不应再发起新的尝试。
+ */
+export function resolveAttemptTimeoutMs(deadlineMs: number, nowMs: number): number | null {
+  const remaining = deadlineMs - nowMs;
+  return remaining > 0 ? remaining : null;
 }
 
 function headersToRecord(headers: Headers): Record<string, string> {
@@ -98,16 +120,18 @@ async function readBodyWithLimit(response: Response, budget: ByteBudget): Promis
 
 async function performRequest(
   url: string,
-  options: Required<Pick<SafeFetchOptions, "userAgent" | "timeoutMs" | "maxRedirects" | "maxBytes">> & {
+  options: Required<Pick<SafeFetchOptions, "userAgent" | "maxRedirects" | "maxBytes">> & {
     headers?: Record<string, string>;
   },
-  deps: SafeFetchDeps
+  deps: SafeFetchDeps,
+  // 本次尝试可用的超时：由调用方按剩余总预算算好，这里不自己取默认值
+  attemptTimeoutMs: number
 ): Promise<SafeFetchResult> {
   const fetchImpl = deps.fetchImpl ?? fetch;
   let currentUrl = url;
   let redirects = 0;
-  // 整条重定向链共用一个超时信号：每跳各自 timeout 会让最坏耗时变成 (maxRedirects + 1) × timeoutMs
-  const signal = AbortSignal.timeout(options.timeoutMs);
+  // 整条重定向链共用一个超时信号：每跳各自 timeout 会让最坏耗时变成 (maxRedirects + 1) × 超时
+  const signal = AbortSignal.timeout(attemptTimeoutMs);
   // 字节预算同样整链共享，避免「每跳各读一份上限」
   const budget: ByteBudget = { remainingBytes: options.maxBytes };
 
@@ -115,23 +139,18 @@ async function performRequest(
     const validation = validatePublicHttpUrl(currentUrl);
     if (!validation.ok) throw new FetchBlockedError(validation.reason);
 
-    let response: Response;
-    try {
-      response = await fetchImpl(currentUrl, {
-        method: "GET",
-        // 自定义头在前、UA/Accept 在后：调用方不能覆盖这两个由本模块决定的头
-        headers: {
-          ...(options.headers ?? {}),
-          "User-Agent": options.userAgent,
-          Accept: ACCEPT_HEADER,
-        },
-        redirect: "manual",
-        signal,
-      });
-    } catch (err) {
-      if (isAbortError(err)) throw err;
-      throw err;
-    }
+    // 不再包 try/catch：原来两个分支都是 `throw err`，包一层只增加阅读成本
+    const response = await fetchImpl(currentUrl, {
+      method: "GET",
+      // 自定义头在前、UA/Accept 在后：调用方不能覆盖这两个由本模块决定的头
+      headers: {
+        ...(options.headers ?? {}),
+        "User-Agent": options.userAgent,
+        Accept: ACCEPT_HEADER,
+      },
+      redirect: "manual",
+      signal,
+    });
 
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get("location");
@@ -186,14 +205,31 @@ export async function fetchText(
     ...(options.headers ? { headers: options.headers } : {}),
   };
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  // 总预算只在这里算一次：重试与退避都从同一个截止时间往前推
+  const deadlineMs = Date.now() + resolved.timeoutMs;
+
+  async function waitBackoff(currentAttempt: number): Promise<boolean> {
+    const backoffMs = 1000 * 2 ** (currentAttempt - 1);
+    // 退避本身也要花时间：预算装不下这次退避就立刻放弃继续重试
+    if (resolveAttemptTimeoutMs(deadlineMs, Date.now() + backoffMs) === null) return false;
+    await sleep(backoffMs);
+    return true;
+  }
 
   let attempt = 0;
+  // 预算耗尽且从未发起过尝试时要抛可读错误，所以最后一次失败必须记在循环外
+  let lastError: unknown;
   while (true) {
+    const attemptTimeoutMs = resolveAttemptTimeoutMs(deadlineMs, Date.now());
+    if (attemptTimeoutMs === null) {
+      throw lastError ?? new Error("请求超时（总预算已耗尽）");
+    }
     try {
-      const result = await performRequest(url, resolved, deps);
+      const result = await performRequest(url, resolved, deps, attemptTimeoutMs);
       if (RETRYABLE_STATUS.has(result.status) && attempt < resolved.maxRetries) {
         attempt += 1;
-        await sleep(1000 * 2 ** (attempt - 1));
+        // 预算装不下这次退避就把上游响应原样交回去，空等一轮再抛超时没有额外信息
+        if (!(await waitBackoff(attempt))) return result;
         continue;
       }
       return result;
@@ -206,9 +242,11 @@ export async function fetchText(
       ) {
         throw err;
       }
+      lastError = err;
       if (attempt >= resolved.maxRetries) throw err;
       attempt += 1;
-      await sleep(1000 * 2 ** (attempt - 1));
+      // 重试前先确认剩余预算装得下退避，装不下就如实抛出这次失败
+      if (!(await waitBackoff(attempt))) throw err;
     }
   }
 }

@@ -9,6 +9,7 @@ import { GrowBar } from "@subboost/ui/motion/grow-bar";
 import { cn } from "@subboost/ui/lib/utils";
 import { useToast } from "@subboost/ui/components/ui/toaster";
 import { SortableHandle, SortableItem, SortableList } from "@subboost/ui/components/ui/sortable-list";
+import { isRefreshInProgressError } from "../lib/api-client";
 import { mergeReorder, orderRefreshEntries } from "../lib/order-entries";
 import { formatDateTime, formatDuration, formatRelativeTime } from "../lib/format";
 import { buildRefreshBoard, type RefreshEntry, type RefreshTone } from "../lib/refresh-board";
@@ -159,9 +160,10 @@ export function StatusPanel({ state, onRefresh, refreshing, onReorderSources, on
       await onRefresh();
     } catch (err) {
       const message = err instanceof Error ? err.message : "刷新失败";
+      const refreshLocked = isRefreshInProgressError(err);
       toast({
-        variant: message.includes("刷新进行中") ? "warning" : "destructive",
-        title: message.includes("刷新进行中") ? "刷新进行中" : "刷新失败",
+        variant: refreshLocked ? "warning" : "destructive",
+        title: refreshLocked ? "刷新进行中" : "刷新失败",
         description: message,
       });
     }
