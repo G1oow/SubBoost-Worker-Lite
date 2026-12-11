@@ -14,7 +14,12 @@ import { SubscriptionsPanel, type SubscriptionUpdatePatch } from "./components/s
 import { DemoBanner } from "./components/demo-banner";
 import { TokenGate } from "./components/token-gate";
 import { clearAdminToken, readAdminToken, writeAdminToken } from "./lib/admin-token";
-import { createApiClient, getApiErrorCode, getApiErrorStatus, isTimeoutError } from "./lib/api-client";
+import {
+  createApiClient,
+  getApiErrorStatus,
+  isRefreshInProgressError,
+  isTimeoutError,
+} from "./lib/api-client";
 import { isAbortError, useLatestRequest } from "./lib/use-latest-request";
 import { watchRefreshCompletion } from "./lib/refresh-watch";
 import {
@@ -407,10 +412,7 @@ export function App() {
         if (isAbortError(err)) return;
         const message = err instanceof Error ? err.message : "刷新失败";
         // 超时与「刷新撞锁」都不是失败：服务端那一轮还在跑，转轮询等它结束。
-        // 撞锁按状态码 + 错误码判定：文案随时会改，按文案分支会在改词那天静默失效
-        const refreshLocked =
-          getApiErrorStatus(err) === 409 && getApiErrorCode(err) === "REFRESH_IN_PROGRESS";
-        if (isTimeoutError(err) || refreshLocked) {
+        if (isTimeoutError(err) || isRefreshInProgressError(err)) {
           toast({
             variant: "warning",
             title: "刷新仍在后台进行",
@@ -466,29 +468,33 @@ export function App() {
     void loadState().catch(() => {});
   };
 
+  const commitSources = async (sources: SourceInput[], baseUpdatedAt: string): Promise<void> => {
+    const result = await client.send<SaveSourcesResponse>("PUT", "/api/sources", {
+      sources,
+      ...(baseUpdatedAt ? { baseUpdatedAt } : {}),
+    });
+    // 响应带回最新 sources，以及剔除失效绑定后的 subscriptions：删掉源之后订阅卡片与
+    // 「修改订阅」弹窗立即按现存源显示，不必再等一次整页刷新。仍然不回拉 /api/state
+    // 与 /api/dashboard，一次保存还是 2 个请求。
+    setState((current) =>
+      current
+        ? {
+            ...current,
+            sources: result.sources,
+            subscriptions: result.subscriptions ?? current.subscriptions,
+          }
+        : current
+    );
+    // 保存后只补一轮刷新（节点快照与订阅缓存），一次保存共 2 个请求
+    void autoRefreshAfterSave().catch(() => {});
+  };
+
   const handleSaveSources = async (sources: SourceInput[]) => {
     // 乐观并发：带上本地所持源列表里最新的 updatedAt。服务端比对不一致就回 409，
     // 两个标签页同时编辑才不会让后写的那次静默覆盖别人。空列表没有可比较的版本，不传。
     const baseUpdatedAt = state ? latestUpdatedAt(state.sources) : "";
     try {
-      const result = await client.send<SaveSourcesResponse>("PUT", "/api/sources", {
-        sources,
-        ...(baseUpdatedAt ? { baseUpdatedAt } : {}),
-      });
-      // 响应带回最新 sources，以及剔除失效绑定后的 subscriptions：删掉源之后订阅卡片与
-      // 「修改订阅」弹窗立即按现存源显示，不必再等一次整页刷新。仍然不回拉 /api/state
-      // 与 /api/dashboard，一次保存还是 2 个请求。
-      setState((current) =>
-        current
-          ? {
-              ...current,
-              sources: result.sources,
-              subscriptions: result.subscriptions ?? current.subscriptions,
-            }
-          : current
-      );
-      // 保存后只补一轮刷新（节点快照与订阅缓存），一次保存共 2 个请求
-      void autoRefreshAfterSave().catch(() => {});
+      await commitSources(sources, baseUpdatedAt);
     } catch (err) {
       handleWriteConflict(err);
       // 继续往上抛：弹窗据此保留用户正在编辑的内容，并展示服务端给的原因
@@ -520,21 +526,7 @@ export function App() {
     );
     setDeleting(true);
     try {
-      const result = await client.send<SaveSourcesResponse>("PUT", "/api/sources", {
-        sources: next,
-        ...(baseUpdatedAt ? { baseUpdatedAt } : {}),
-      });
-      setState((current) =>
-        current
-          ? {
-              ...current,
-              sources: result.sources,
-              subscriptions: result.subscriptions ?? current.subscriptions,
-            }
-          : current
-      );
-      // 删除会改变订阅内容：保存成功后补一轮刷新，节点快照与订阅缓存一起收敛
-      void autoRefreshAfterSave().catch(() => {});
+      await commitSources(next, baseUpdatedAt);
     } catch (err) {
       // 落库失败：按原位置放回去。列表不能因为一次失败的删除少一条
       setState((current) => {

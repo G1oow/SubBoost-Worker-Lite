@@ -208,6 +208,14 @@ export async function fetchText(
   // 总预算只在这里算一次：重试与退避都从同一个截止时间往前推
   const deadlineMs = Date.now() + resolved.timeoutMs;
 
+  async function waitBackoff(currentAttempt: number): Promise<boolean> {
+    const backoffMs = 1000 * 2 ** (currentAttempt - 1);
+    // 退避本身也要花时间：预算装不下这次退避就立刻放弃继续重试
+    if (resolveAttemptTimeoutMs(deadlineMs, Date.now() + backoffMs) === null) return false;
+    await sleep(backoffMs);
+    return true;
+  }
+
   let attempt = 0;
   // 预算耗尽且从未发起过尝试时要抛可读错误，所以最后一次失败必须记在循环外
   let lastError: unknown;
@@ -220,11 +228,8 @@ export async function fetchText(
       const result = await performRequest(url, resolved, deps, attemptTimeoutMs);
       if (RETRYABLE_STATUS.has(result.status) && attempt < resolved.maxRetries) {
         attempt += 1;
-        const backoffMs = 1000 * 2 ** (attempt - 1);
-        // 退避本身也要花时间：预算装不下这次退避就把上游响应原样交回去，
-        // 空等一轮再抛超时对调用方没有任何额外信息
-        if (resolveAttemptTimeoutMs(deadlineMs, Date.now() + backoffMs) === null) return result;
-        await sleep(backoffMs);
+        // 预算装不下这次退避就把上游响应原样交回去，空等一轮再抛超时没有额外信息
+        if (!(await waitBackoff(attempt))) return result;
         continue;
       }
       return result;
@@ -240,10 +245,8 @@ export async function fetchText(
       lastError = err;
       if (attempt >= resolved.maxRetries) throw err;
       attempt += 1;
-      const backoffMs = 1000 * 2 ** (attempt - 1);
       // 重试前先确认剩余预算装得下退避，装不下就如实抛出这次失败
-      if (resolveAttemptTimeoutMs(deadlineMs, Date.now() + backoffMs) === null) throw err;
-      await sleep(backoffMs);
+      if (!(await waitBackoff(attempt))) throw err;
     }
   }
 }

@@ -3,6 +3,7 @@ import {
   createApiClient,
   getApiErrorStatus,
   isAbortError,
+  isRefreshInProgressError,
   isTimeoutError,
   type ApiHttpError,
 } from "./api-client";
@@ -301,5 +302,18 @@ describe("HTTP 错误上的状态码", () => {
 
     expect(isTimeoutError(error)).toBe(true);
     expect(getApiErrorStatus(error)).toBeNull();
+  });
+});
+
+describe("isRefreshInProgressError", () => {
+  const httpError = (status: number, code?: string): ApiHttpError =>
+    Object.assign(new Error("冲突"), { status, ...(code ? { code } : {}) });
+
+  it("只认 409 + REFRESH_IN_PROGRESS 的组合", () => {
+    expect(isRefreshInProgressError(httpError(409, "REFRESH_IN_PROGRESS"))).toBe(true);
+    expect(isRefreshInProgressError(httpError(409, "CONFLICT"))).toBe(false);
+    expect(isRefreshInProgressError(httpError(500, "REFRESH_IN_PROGRESS"))).toBe(false);
+    expect(isRefreshInProgressError(new Error("REFRESH_IN_PROGRESS"))).toBe(false);
+    expect(isRefreshInProgressError(null)).toBe(false);
   });
 });

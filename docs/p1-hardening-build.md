@@ -143,7 +143,7 @@ export function getApiErrorStatus(error: unknown): number | null;   // 非 ApiHt
 ### 批次 E（`worker/ui/src/app.tsx`）
 
 - `handleSaveSources`：请求体加 `baseUpdatedAt: latestUpdatedAt(state.sources)`（空列表时不传）。
-  同一份 `latestUpdatedAt` 逻辑放前端私有函数即可，别跨包共享。
+  `latestUpdatedAt` 由 `packages/server-core/src/records/latest-updated-at.ts` 提供，Worker 与前端共用同一份实现，避免两端口径漂移。
 - `handleUpdateSubscription`：请求体加目标订阅的 `updatedAt`。
 - 两处 `catch`：`getApiErrorStatus(err) === 409` → toast
   `{ variant: "warning", title: "数据已变化", description: "其他标签页刚刚修改过，已为你重新加载最新数据。" }`，
@@ -243,7 +243,7 @@ export type MetricEvent =
   | { name: "refresh"; trigger: "cron" | "manual"; ok: boolean; durationMs: number }
   | { name: "subscription"; result: "ok" | "not-found" | "no-nodes" }
   | { name: "auth"; result: "unauthenticated" | "invalid" | "locked" }
-  | { name: "generation-error"; stage: "parse" | "generate" | "cache" };
+  | { name: "generation-error"; stage: "generate" };
 
 export function recordMetric(env: Env, event: MetricEvent): void;
 ```

@@ -634,6 +634,42 @@ describe("createStore token 索引内联", () => {
     expectIndexMatchesRecords(kv);
   });
 
+  it("删源剔除订阅绑定会推进 updatedAt，旧 baseUpdatedAt 保存被 409 拦下", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2026-12-11T00:00:00.000Z"));
+      const sources = await store.saveSources([
+        { name: "a", kind: "manual", manualText: "ss://a" },
+        { name: "b", kind: "manual", manualText: "ss://b" },
+      ]);
+      const { dto } = await store.createSubscription({
+        name: "s",
+        sourceIds: sources.map((item) => item.id),
+      });
+
+      vi.setSystemTime(new Date("2026-12-11T00:00:05.000Z"));
+      await store.saveSources([
+        { id: sources[1].id, name: "b", kind: "manual", manualText: "ss://b" },
+      ]);
+
+      const [sub] = storedSubscriptions(kv);
+      expect(sub.sourceIds).toEqual([sources[1].id]);
+      expect(sub.updatedAt).toBe("2026-12-11T00:00:05.000Z");
+
+      // 另一标签页还拿着剔除绑定前的版本：必须冲突，不能静默覆盖这次剔除
+      await expect(
+        store.updateSubscription(
+          dto.id,
+          { name: "旧标签页" },
+          "https://worker.example.com",
+          { baseUpdatedAt: "2026-12-11T00:00:00.000Z" }
+        )
+      ).rejects.toMatchObject({ status: 409 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("reorderSubscriptions 不重写索引", async () => {
     const first = await store.createSubscription({ name: "a", sourceIds: [] });
     const second = await store.createSubscription({ name: "b", sourceIds: [] });

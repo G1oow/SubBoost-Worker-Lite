@@ -83,6 +83,11 @@ export function getApiErrorCode(error: unknown): string | null {
   return typeof code === "string" && code.length > 0 ? code : null;
 }
 
+/** 判断是否为刷新撞锁（409 REFRESH_IN_PROGRESS）：按状态码 + 错误码判定，不依赖中文文案 */
+export function isRefreshInProgressError(error: unknown): boolean {
+  return getApiErrorStatus(error) === 409 && getApiErrorCode(error) === "REFRESH_IN_PROGRESS";
+}
+
 function createAbortError(): Error {
   const error = new Error("请求已取消");
   error.name = "AbortError";

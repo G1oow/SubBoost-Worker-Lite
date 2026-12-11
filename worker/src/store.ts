@@ -344,7 +344,13 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
       if (resolveSourceMode(sub) !== "explicit") return sub;
       const sourceIds = sub.sourceIds.filter((id) => nextIds.has(id));
       if (sourceIds.length === sub.sourceIds.length) return sub;
-      const next = { ...sub, sourceIds, sourceMode: "explicit" as SubscriptionSourceMode };
+      // 剔除失效绑定改变了订阅记录：推进 updatedAt，避免另一标签页持旧 baseUpdatedAt 写覆盖
+      const next = {
+        ...sub,
+        sourceIds,
+        sourceMode: "explicit" as SubscriptionSourceMode,
+        updatedAt: now,
+      };
       pruned.push(next);
       return next;
     });
