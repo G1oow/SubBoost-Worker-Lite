@@ -96,6 +96,8 @@ function stubApi(
     saveStatus?: number;
     saveConflict?: boolean;
     updateConflict?: boolean;
+    /** 订阅的删除 / 轮换类写接口撞冲突：用来验证版本确实随请求发出去了 */
+    subsConflict?: boolean;
     refreshStatus?: number;
     refreshError?: boolean;
     /** 409 撞锁时返回的 error 文案：用来确认前端按 code 判定，不按文案 */
@@ -153,6 +155,10 @@ function stubApi(
       const target = state.subscriptions.find((item) => item.id === id) ?? state.subscriptions[0];
       return jsonResponse({ subscription: { ...target, name: String(body.name ?? target.name) } });
     }
+    if (path.startsWith("/api/subscriptions/") && method === "DELETE") {
+      if (options.subsConflict) return jsonResponse(conflictBody, 409);
+      return new Response(null, { status: 204 });
+    }
     if (path === "/api/refresh" && method === "POST") {
       if (options.refreshError) throw new TypeError("Failed to fetch");
       const status = options.refreshStatus ?? 200;
@@ -179,6 +185,9 @@ function stubApi(
     saves: () => bodies.filter((entry) => entry.method === "PUT" && entry.path === "/api/sources"),
     /** 修改订阅的写请求 */
     updates: () => bodies.filter((entry) => entry.method === "PATCH"),
+    /** 订阅的写请求（删除 / 轮换 / 短链）：path 里带着查询串，用来断言版本真的发出去了 */
+    subscriptionWrites: () =>
+      calls.filter((call) => call.path.startsWith("/api/subscriptions/") && call.method !== "GET"),
   };
 }
 
@@ -474,6 +483,38 @@ describe("写接口的乐观并发", () => {
     expect(screen.queryAllByText("数据已变化")).toHaveLength(0);
     // 只有进入页面的那一次 /api/state，没有多余的冲突重拉
     expect(api.stateCalls()).toHaveLength(1);
+  });
+});
+
+/**
+ * 回归：订阅侧写接口以前是无条件整表覆盖，两个标签页各删一条，后写的那次会把对方删掉的
+ * 记录写回来。现在请求里带上本地持有的整张订阅表版本，服务端对不上就 409。
+ */
+describe("订阅写接口的版本基线", () => {
+  it("删除订阅把整张表的版本放进查询串，409 时提示并重拉", async () => {
+    const api = stubApi({ subsConflict: true });
+    render(
+      <>
+        <App />
+        <Toaster />
+      </>
+    );
+    await screen.findByText("示例源 A");
+    fireEvent.click(screen.getAllByRole("tab", { name: /订阅链接/u })[0]);
+    fireEvent.click(await screen.findByRole("button", { name: "删除 默认订阅" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "删除" }));
+
+    await waitFor(() => expect(api.subscriptionWrites()).toHaveLength(1));
+    const [write] = api.subscriptionWrites();
+    expect(write.method).toBe("DELETE");
+    // 版本是「整张订阅表里最新的 updatedAt」，不是某条记录的
+    expect(write.path).toContain(
+      `baseUpdatedAt=${encodeURIComponent(STATE.subscriptions[0].updatedAt)}`
+    );
+
+    expect((await screen.findAllByText("数据已变化")).length).toBeGreaterThan(0);
+    await waitFor(() => expect(api.stateCalls()).toHaveLength(2));
   });
 });
 

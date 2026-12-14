@@ -427,15 +427,40 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
     await kv.put(KEY_SUBS, JSON.stringify(subs));
   }
 
+  /**
+   * 订阅集合的乐观并发校验。
+   *
+   * `meta:subs` 是一张整表单键：两个并发「读整表 → 改 → 写整表」会互相覆盖，输的那一次
+   * 表现为订阅凭空少一条、或者已经签发出去的 token / 短链指向一条界面里再也看不到的记录。
+   * 客户端把 `latestUpdatedAt(subs)` 一起带上来，与存储里的当前值对不上就 409，
+   * 与 `saveSources` 用同一个口径、同一条文案。校验必须发生在任何写入之前：
+   * 拒绝时不能留下「索引已删、记录还在」这类中间状态。
+   *
+   * 字段缺省时不校验：老客户端与脚本保持旧行为。
+   *
+   * 残余窗口：KV 没有条件写，读与写之间仍可能被另一次写插入（P1-2「单记录 + 索引」
+   * 才是结构性解法）。这里把「完全无保护」变成「只在极窄窗口内可能覆盖」，
+   * 且冲突方向固定为 409，不再是静默丢数据。
+   */
+  function assertSubsVersion(current: StoredSubscription[], baseUpdatedAt?: string): void {
+    if (baseUpdatedAt === undefined) return;
+    if (baseUpdatedAt !== latestUpdatedAt(current)) {
+      throw new ApiError(409, "CONFLICT", "数据已被其他标签页修改，请刷新后重试");
+    }
+  }
+
   async function createSubscription(input: {
     name: string;
     sourceIds: string[];
     sourceMode?: SubscriptionSourceMode;
     chainIds?: string[];
     monitorNodeIds?: string[];
-  }): Promise<{ dto: SubscriptionDto; token: string }> {
+  },
+  options: { baseUpdatedAt?: string } = {}
+): Promise<{ dto: SubscriptionDto; token: string }> {
     const keys = requireEncryptionKeys(env);
     const subs = await listStoredSubscriptions();
+    assertSubsVersion(subs, options.baseUpdatedAt);
     const token = generateToken();
     const tokenHash = await sha256Hex(token);
     const now = new Date().toISOString();
@@ -457,10 +482,14 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
     return { dto: await toSubscriptionDto(stored, ""), token };
   }
 
-  async function deleteSubscription(id: string): Promise<boolean> {
+  async function deleteSubscription(
+    id: string,
+    options: { baseUpdatedAt?: string } = {}
+  ): Promise<boolean> {
     const subs = await listStoredSubscriptions();
     const target = subs.find((item) => item.id === id);
     if (!target) return false;
+    assertSubsVersion(subs, options.baseUpdatedAt);
     await deleteTokenIndex(target.tokenHash);
     await writeSubscriptions(subs.filter((item) => item.id !== id));
     await kv.delete(cacheKey(id));
@@ -474,12 +503,14 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
    */
   async function rotateSubscriptionToken(
     id: string,
-    origin: string
+    origin: string,
+    options: { baseUpdatedAt?: string } = {}
   ): Promise<SubscriptionDto | null> {
     const keys = requireEncryptionKeys(env);
     const subs = await listStoredSubscriptions();
     const index = subs.findIndex((item) => item.id === id);
     if (index < 0) return null;
+    assertSubsVersion(subs, options.baseUpdatedAt);
 
     const previous = subs[index];
     const { shortCode } = previous;
@@ -504,8 +535,9 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
    * 更新订阅的名称、所含源与所含链。链接与 token 保持不变，
    * 但源/链集合变化会改变生成的 YAML，因此必须清掉该订阅的缓存。
    *
-   * `options.baseUpdatedAt` 是客户端看到的该订阅 updatedAt：对不上说明别的标签页
-   * 刚改过同一条记录，409 让前端重拉；比对在任何写入之前。
+   * `options.baseUpdatedAt` 是客户端手里那份**订阅列表**的版本（`latestUpdatedAt`）：
+   * 写的是整张表，比较的就必须是整张表。原先比对的是这一条记录的 updatedAt，
+   * 挡不住「A 改订阅 1、B 改订阅 2」这种互相整表覆盖。
    */
   async function updateSubscription(
     id: string,
@@ -524,9 +556,7 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
     if (index < 0) return null;
 
     const previous = subs[index];
-    if (options.baseUpdatedAt !== undefined && options.baseUpdatedAt !== previous.updatedAt) {
-      throw new ApiError(409, "CONFLICT", "数据已被其他标签页修改，请刷新后重试");
-    }
+    assertSubsVersion(subs, options.baseUpdatedAt);
 
     // 只传 sourceIds 的老客户端没有模式概念：沿用当前模式，别把 explicit 的空绑定
     // 解释成「全部启用源」——那等于悄悄扩大订阅范围
@@ -578,11 +608,16 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
    * 为订阅生成短链。同一订阅最多保留一条，重复调用幂等返回现有短码。
    * 短码是 16 字符 base64url（96 bit 熵），索引 `short:{code}` -> subscriptionId。
    */
-  async function createShortLink(id: string, origin: string): Promise<SubscriptionDto | null> {
+  async function createShortLink(
+    id: string,
+    origin: string,
+    options: { baseUpdatedAt?: string } = {}
+  ): Promise<SubscriptionDto | null> {
     requireEncryptionKeys(env);
     const subs = await listStoredSubscriptions();
     const index = subs.findIndex((item) => item.id === id);
     if (index < 0) return null;
+    assertSubsVersion(subs, options.baseUpdatedAt);
 
     const previous = subs[index];
     if (previous.shortCode) return toSubscriptionDto(previous, origin);
@@ -611,10 +646,15 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
   }
 
   /** 撤销短链：清订阅记录里的短码并删索引。本来没有短链时幂等返回当前状态。 */
-  async function revokeShortLink(id: string, origin: string): Promise<SubscriptionDto | null> {
+  async function revokeShortLink(
+    id: string,
+    origin: string,
+    options: { baseUpdatedAt?: string } = {}
+  ): Promise<SubscriptionDto | null> {
     const subs = await listStoredSubscriptions();
     const index = subs.findIndex((item) => item.id === id);
     if (index < 0) return null;
+    assertSubsVersion(subs, options.baseUpdatedAt);
 
     const previous = subs[index];
     if (!previous.shortCode) return toSubscriptionDto(previous, origin);
@@ -638,11 +678,16 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
    * 与 createShortLink 的幂等语义不同，每次调用都换新码——短链外泄后只需要换分享入口，
    * 已导入的客户端仍可继续用原 token 链接。
    */
-  async function rotateShortLink(id: string, origin: string): Promise<SubscriptionDto | null> {
+  async function rotateShortLink(
+    id: string,
+    origin: string,
+    options: { baseUpdatedAt?: string } = {}
+  ): Promise<SubscriptionDto | null> {
     requireEncryptionKeys(env);
     const subs = await listStoredSubscriptions();
     const index = subs.findIndex((item) => item.id === id);
     if (index < 0) return null;
+    assertSubsVersion(subs, options.baseUpdatedAt);
 
     const previous = subs[index];
     const previousCode = previous.shortCode;

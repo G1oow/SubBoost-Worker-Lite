@@ -261,8 +261,11 @@
 
 - **证据**：`.github/` 下无 `dependabot.yml`；`package.json` 无 `audit` 脚本；`geo:build --check` 未在 CI 执行。
 - **方案**：加 Dependabot（npm + actions，周更）；CI 加 `npm audit --omit=dev --audit-level=high`；
-  CI 加 `node scripts/build-ip-country-data.cjs --check`。
-- **验收**：依赖告警与 IP 库漂移都能在 CI 暴露。
+  IP 库校验独立成定时工作流 `.github/workflows/geo-data-check.yml`——`--check` 要联网下载上游 9 MB CSV，
+  放进每次推送的 CI 会让无关改动替上游发版买单，所以它只按周巡检、不拦 PR。
+- **验收**：依赖告警在 PR 上暴露；IP 库漂移在定时巡检里暴露且不拦 PR。
+- **登记偏差**：本条在 1.10.0 就标了 `[x]`，但当时 `.github/` 下只有 `ci.yml` 与 `codeql.yml`：
+  Dependabot 与 IP 库校验都没落地，只有 `npm audit` 是真的。1.13.8 补齐后两项。
 
 ### [x] P3-8 统一 tsconfig 链与 target
 
@@ -373,3 +376,28 @@ P2-5、P2-6、P3-1、P3-2、P3-3、P3-5、P3-6、P3-7、P3-8、P4-1、P4-2、P4-
 - `resolveClientIp` 在缺少 `cf-connecting-ip` 时信任 `x-forwarded-for`：在「Workers 前面再挂一层代理」的部署形态下限流键可被伪造。当前云端部署一定带 `cf-connecting-ip`，所以未改。
 - `negativeCacheKey` 把订阅 token 直接拼进 Cache API 的 key。Cache key 不进 HTTP 日志也不进 Logpush，属于可接受的取舍；若要更严，可改成把凭据先 sha256 再入 key（函数与调用点需改异步）。
 - 文档里长期写作 `AES-256-GCM`，实际实现是 AES-256-GCM。这是既有笔误，不属于本轮改动范围，建议单独修正。
+
+### 1.13.8（已完成）—— 一次只读全量审查发现的 P1 三项
+
+审查范围：整仓 HEAD（1.13.7），`worker/`、`packages/`、`scripts/`、`test/` 与 CI 配置。
+三项都不在上表的存量条目里，是这轮新发现：
+
+| 项 | 证据 | 修法 |
+| --- | --- | --- |
+| 订阅侧的写接口是「读整表 → 改 → 写整表」，没有任何版本校验 | `store.ts` 的 `createSubscription` / `deleteSubscription` / `rotateSubscriptionToken` / 短链三件套全是无条件覆盖写；`updateSubscription` 只比**本条记录**的 `updatedAt`，挡不住「A 改订阅 1、B 改订阅 2」互相覆盖 | 统一按**整表版本**比对（`latestUpdatedAt`），与 `saveSources` 同一个函数、同一条文案；`meta:subs` 写整表，比较的就必须是整表。路由层补 `baseUpdatedAt`（无 body 的接口走查询串），管理端全部带上 |
+| 跨主机重定向会把自定义请求头转给第三方域 | `safe-fetch.ts` 在重定向循环里对每一跳复用同一份 `options.headers`，只校验目标是否公网，不判断主机是否变化 | 只向「首跳主机」发送自定义头；UA / Accept 不含凭据，照发 |
+| `P3-7` 标了 `[x]` 但没有实现 | `.github/` 下只有 `ci.yml` 与 `codeql.yml`，无 `dependabot.yml`；IP 库 `--check` 无人调用 | 补 Dependabot（npm + actions）+ 定时工作流 `geo-data-check.yml` + `npm run geo:check` |
+
+有意**没有**做的两处，避免下次重复讨论：
+
+- **不给 `meta:subs` 加锁**：KV 没有条件写，加锁只能用「写后回读 + 150 ms 等待」压窗口（刷新锁那套），
+  代价是每次管理端写订阅都多 150 ms。整表版本校验同样能把「静默覆盖」变成「确定性 409」，且不增延迟。
+- **排序接口仍按「最后写赢」**：`PUT /api/subscriptions/order` 不改数据版本，与「明确不做」里的
+  排序取舍一致，本次不动。
+
+仍然存在的残余窗口（本轮修不掉，必须留给 P1-2）：
+
+- 版本校验与写入之间仍可能被另一次写插入——KV 无 CAS，这条只能靠「单记录 + 索引」从结构上消除。
+- `saveSources` 删源时剔除订阅绑定的那次整表写，比较的是**源**的版本而不是订阅的版本：并发创建订阅
+  仍可能被这一次剔除写覆盖。触发条件是「删源的同一瞬间别的标签页在建订阅」，窗口远小于原问题，
+  一并记在 P1-2 的结构性重写里解。

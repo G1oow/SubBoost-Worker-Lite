@@ -854,6 +854,75 @@ describe("createStore 写接口乐观并发（baseUpdatedAt）", () => {
       store.updateSubscription(dto.id, { name: "s3" }, "https://worker.example.com")
     ).resolves.toMatchObject({ name: "s3" });
   });
+
+  it("createSubscription：过期 baseUpdatedAt → 409 且整表与 token 索引都没变", async () => {
+    await store.createSubscription({ name: "s", sourceIds: [] });
+    const subsBefore = kv.raw(KEY_SUBS);
+    const indexBefore = storedSubscriptions(kv).map((sub) => kv.raw(tokenIndexKey(sub.tokenHash)));
+    const current = latestUpdatedAt(await store.listStoredSubscriptions());
+
+    await expect(
+      store.createSubscription({ name: "新订阅", sourceIds: [] }, { baseUpdatedAt: STALE })
+    ).rejects.toMatchObject(CONFLICT);
+    expect(kv.raw(KEY_SUBS)).toBe(subsBefore);
+    expect(storedSubscriptions(kv).map((sub) => kv.raw(tokenIndexKey(sub.tokenHash)))).toEqual(
+      indexBefore
+    );
+
+    const created = await store.createSubscription(
+      { name: "新订阅", sourceIds: [] },
+      { baseUpdatedAt: current }
+    );
+    expect(created.dto.name).toBe("新订阅");
+    await expect(store.listStoredSubscriptions()).resolves.toHaveLength(2);
+  });
+
+  it("删除 / 轮换 token / 短链三件套：过期 baseUpdatedAt → 409 且没有写入", async () => {
+    const { dto } = await store.createSubscription({ name: "s", sourceIds: [] });
+    const origin = "https://worker.example.com";
+    const ops: Array<[string, () => Promise<unknown>]> = [
+      ["deleteSubscription", () => store.deleteSubscription(dto.id, { baseUpdatedAt: STALE })],
+      [
+        "rotateSubscriptionToken",
+        () => store.rotateSubscriptionToken(dto.id, origin, { baseUpdatedAt: STALE }),
+      ],
+      ["createShortLink", () => store.createShortLink(dto.id, origin, { baseUpdatedAt: STALE })],
+      ["rotateShortLink", () => store.rotateShortLink(dto.id, origin, { baseUpdatedAt: STALE })],
+      ["revokeShortLink", () => store.revokeShortLink(dto.id, origin, { baseUpdatedAt: STALE })],
+    ];
+
+    for (const [label, run] of ops) {
+      const subsBefore = kv.raw(KEY_SUBS);
+      await expect(run(), label).rejects.toMatchObject(CONFLICT);
+      expect(kv.raw(KEY_SUBS), label).toBe(subsBefore);
+    }
+  });
+
+  it("跨记录并发：整表版本对不上就 409，哪怕改的不是同一条订阅", async () => {
+    const first = await store.createSubscription({ name: "a", sourceIds: [] });
+    const second = await store.createSubscription({ name: "b", sourceIds: [] });
+    const base = latestUpdatedAt(await store.listStoredSubscriptions());
+    // 造出「另一个标签页刚改过订阅 1」的状态：同一毫秒内创建/改名不会推进时间戳，
+    // 直接写一个更晚的 updatedAt，别让用例依赖真实时钟精度
+    await kv.put(
+      KEY_SUBS,
+      JSON.stringify(
+        storedSubscriptions(kv).map((sub) =>
+          sub.id === first.dto.id
+            ? { ...sub, name: "a-已改", updatedAt: "2099-01-01T00:00:00.000Z" }
+            : sub
+        )
+      )
+    );
+
+    const subsBefore = kv.raw(KEY_SUBS);
+    await expect(
+      store.updateSubscription(second.dto.id, { name: "b2" }, "https://worker.example.com", {
+        baseUpdatedAt: base,
+      })
+    ).rejects.toMatchObject(CONFLICT);
+    expect(kv.raw(KEY_SUBS)).toBe(subsBefore);
+  });
 });
 
 describe("createStore acquireLock 回读校验", () => {

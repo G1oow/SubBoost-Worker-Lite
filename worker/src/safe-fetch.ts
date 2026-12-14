@@ -130,6 +130,9 @@ async function performRequest(
   const fetchImpl = deps.fetchImpl ?? fetch;
   let currentUrl = url;
   let redirects = 0;
+  // 自定义头只认调用方指定的那个主机：`X-App-Password` 这类凭据一旦跟着 302 走到第三方域，
+  // 就等于允许上游用一个重定向把口令收走。首跳通过 SSRF 校验后再取它的 host。
+  let credentialHost: string | null = null;
   // 整条重定向链共用一个超时信号：每跳各自 timeout 会让最坏耗时变成 (maxRedirects + 1) × 超时
   const signal = AbortSignal.timeout(attemptTimeoutMs);
   // 字节预算同样整链共享，避免「每跳各读一份上限」
@@ -138,13 +141,16 @@ async function performRequest(
   while (true) {
     const validation = validatePublicHttpUrl(currentUrl);
     if (!validation.ok) throw new FetchBlockedError(validation.reason);
+    // 首跳是调用方自己指定的地址（已通过 SSRF 校验），它的 host 才是允许收自定义头的那一个
+    credentialHost ??= new URL(currentUrl).host;
 
     // 不再包 try/catch：原来两个分支都是 `throw err`，包一层只增加阅读成本
     const response = await fetchImpl(currentUrl, {
       method: "GET",
-      // 自定义头在前、UA/Accept 在后：调用方不能覆盖这两个由本模块决定的头
+      // 自定义头在前、UA/Accept 在后：调用方不能覆盖这两个由本模块决定的头。
+      // 跨主机跳转后不再带自定义头：UA / Accept 不含凭据，照发无妨。
       headers: {
-        ...(options.headers ?? {}),
+        ...(new URL(currentUrl).host === credentialHost ? options.headers ?? {} : {}),
         "User-Agent": options.userAgent,
         Accept: ACCEPT_HEADER,
       },

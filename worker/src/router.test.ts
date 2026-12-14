@@ -7,7 +7,7 @@ import { dearmorAge } from "@subboost/server-core/crypto/age-armor";
 import { bech32Encode, encodeAgeRecipient } from "@subboost/server-core/crypto/bech32";
 import { x25519PublicKeyFromSecret } from "@subboost/server-core/crypto/x25519";
 import { route } from "./router";
-import { createStore } from "./store";
+import { createStore, latestUpdatedAt } from "./store";
 import { MemoryKV } from "./test-utils/memory-kv";
 import { refreshAll, type PipelineDeps } from "./pipeline";
 import { resolveDefaultUserAgent } from "./sources";
@@ -87,7 +87,7 @@ describe("router auth", () => {
     const response = await route(apiRequest("/api/state"), h.env, h.deps);
     expect(response.status).toBe(200);
     const body = (await response.json()) as Record<string, unknown>;
-    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.13.7" });
+    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.13.8" });
     expect(body.configIsDefault).toBe(true);
     expect(body.status).toBeNull();
     expect(body.statusStaleAfterMs).toBe(24 * 60 * 60 * 1000);
@@ -1972,5 +1972,101 @@ describe("router 写接口乐观并发（baseUpdatedAt）", () => {
       expect(response.status, `baseUpdatedAt=${JSON.stringify(baseUpdatedAt)}`).toBe(400);
       expect(await response.json()).toMatchObject({ code: "VALIDATION_ERROR" });
     }
+  });
+
+  it("POST /api/subscriptions：过期 baseUpdatedAt → 409 且没有写入，当前值 → 201", async () => {
+    const h = createHarness();
+    const post = (body: unknown): Promise<Response> =>
+      route(
+        apiRequest("/api/subscriptions", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        }),
+        h.env,
+        h.deps
+      );
+
+    expect((await post({ name: "first" })).status).toBe(201);
+    const before = JSON.stringify(await h.store.listStoredSubscriptions());
+
+    const conflict = await post({ name: "second", baseUpdatedAt: STALE });
+    expect(conflict.status).toBe(409);
+    expect(await conflict.json()).toMatchObject({ code: "CONFLICT" });
+    expect(JSON.stringify(await h.store.listStoredSubscriptions())).toBe(before);
+
+    const current = latestUpdatedAt(await h.store.listStoredSubscriptions());
+    expect((await post({ name: "second", baseUpdatedAt: current })).status).toBe(201);
+  });
+
+  it("rotate / DELETE 从查询串取版本：过期 → 409 且记录原样，当前值 → 200", async () => {
+    const h = createHarness();
+    const created = await route(
+      apiRequest("/api/subscriptions", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "s" }),
+      }),
+      h.env,
+      h.deps
+    );
+    const { subscription } = (await created.json()) as { subscription: { id: string } };
+    const before = JSON.stringify(await h.store.listStoredSubscriptions());
+    const stale = encodeURIComponent(STALE);
+
+    const rotateConflict = await route(
+      apiRequest(`/api/subscriptions/${subscription.id}/rotate?baseUpdatedAt=${stale}`, {
+        method: "POST",
+      }),
+      h.env,
+      h.deps
+    );
+    expect(rotateConflict.status).toBe(409);
+
+    const deleteConflict = await route(
+      apiRequest(`/api/subscriptions/${subscription.id}?baseUpdatedAt=${stale}`, {
+        method: "DELETE",
+      }),
+      h.env,
+      h.deps
+    );
+    expect(deleteConflict.status).toBe(409);
+    expect(JSON.stringify(await h.store.listStoredSubscriptions())).toBe(before);
+
+    const current = encodeURIComponent(latestUpdatedAt(await h.store.listStoredSubscriptions()));
+    const rotated = await route(
+      apiRequest(`/api/subscriptions/${subscription.id}/rotate?baseUpdatedAt=${current}`, {
+        method: "POST",
+      }),
+      h.env,
+      h.deps
+    );
+    expect(rotated.status).toBe(200);
+  });
+
+  it("查询串与 body 给出不同的 baseUpdatedAt → 400，不静默取一个", async () => {
+    const h = createHarness();
+    const created = await route(
+      apiRequest("/api/subscriptions", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "s" }),
+      }),
+      h.env,
+      h.deps
+    );
+    const { subscription } = (await created.json()) as { subscription: { id: string } };
+
+    const response = await route(
+      apiRequest(`/api/subscriptions/${subscription.id}?baseUpdatedAt=${encodeURIComponent(STALE)}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "x", baseUpdatedAt: "2099-01-01T00:00:00.000Z" }),
+      }),
+      h.env,
+      h.deps
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ code: "VALIDATION_ERROR" });
   });
 });
