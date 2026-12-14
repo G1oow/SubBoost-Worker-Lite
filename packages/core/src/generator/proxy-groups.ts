@@ -291,24 +291,32 @@ function resolveGroupProxyNames(
   }).proxyNames;
 }
 
-/** 测速/负载均衡类型的组：类型专属字段交给 buildTypedProxyGroup */
+/**
+ * 测速/负载均衡类型的组：类型专属字段交给 buildTypedProxyGroup。
+ *
+ * `groupTestUrl` 对所有「会输出 url 的类型」都生效（url-test / fallback / load-balance，见
+ * `buildTypedProxyGroup`），留空才回落到全局 `testUrl`。此前只认 url-test，
+ * 自定义 fallback / load-balance 组填的测速地址会被静默丢掉。
+ */
 function createGeneratedProxyGroup(
   context: GroupBuildContext,
   name: string,
   groupType: ProxyGroupGroupType,
   proxies: string[],
-  strategy?: LoadBalanceStrategy,
-  extraFields: Record<string, unknown> = context.providerUse,
-  groupTestUrl?: string,
+  options: {
+    strategy?: LoadBalanceStrategy;
+    extraFields?: Record<string, unknown>;
+    groupTestUrl?: string;
+  } = {}
 ): ProxyGroup {
   return buildTypedProxyGroup({
     name,
     groupType,
     proxies,
-    testUrl: groupType === "url-test" ? groupTestUrl || context.testUrl : context.testUrl,
+    testUrl: options.groupTestUrl || context.testUrl,
     testInterval: context.testInterval,
-    strategy,
-    extraFields,
+    strategy: options.strategy,
+    extraFields: options.extraFields ?? context.providerUse,
     urlTestLazy: false,
   });
 }
@@ -341,9 +349,7 @@ function buildModuleGroup(context: GroupBuildContext, module: ProxyGroupModule):
         moduleName,
         groupType,
         resolveGroupProxyNames(context, context.nodeOnlyNames, advanced, self),
-        undefined,
-        context.providerUse,
-        advanced?.testUrl
+        { groupTestUrl: advanced?.testUrl }
       );
 
     case "fallback":
@@ -351,7 +357,8 @@ function buildModuleGroup(context: GroupBuildContext, module: ProxyGroupModule):
         context,
         moduleName,
         groupType,
-        resolveGroupProxyNames(context, context.nodeOnlyNames, advanced, self)
+        resolveGroupProxyNames(context, context.nodeOnlyNames, advanced, self),
+        { groupTestUrl: advanced?.testUrl }
       );
 
     case "load-balance":
@@ -360,7 +367,10 @@ function buildModuleGroup(context: GroupBuildContext, module: ProxyGroupModule):
         moduleName,
         groupType,
         resolveGroupProxyNames(context, context.nodeOnlyNames, advanced, self),
-        advanced?.strategy ?? DEFAULT_LOAD_BALANCE_STRATEGY
+        {
+          strategy: advanced?.strategy ?? DEFAULT_LOAD_BALANCE_STRATEGY,
+          groupTestUrl: advanced?.testUrl,
+        }
       );
 
     case "reject-first":
@@ -411,7 +421,13 @@ function buildCustomGroup(context: GroupBuildContext, customGroup: CustomProxyGr
 
   if (usesFilteredNodeMembers(customGroup)) {
     if (customGroup.groupType === "url-test" || customGroup.groupType === "fallback") {
-      return createGeneratedProxyGroup(context, customGroup.name, customGroup.groupType, resolveCustom(context.nodeOnlyNames), undefined, {}, customGroup.advanced?.testUrl);
+      return createGeneratedProxyGroup(
+        context,
+        customGroup.name,
+        customGroup.groupType,
+        resolveCustom(context.nodeOnlyNames),
+        { extraFields: {}, groupTestUrl: customGroup.advanced?.testUrl }
+      );
     }
     if (customGroup.groupType === "load-balance") {
       return createGeneratedProxyGroup(
@@ -419,8 +435,11 @@ function buildCustomGroup(context: GroupBuildContext, customGroup: CustomProxyGr
         customGroup.name,
         customGroup.groupType,
         resolveCustom(context.nodeOnlyNames),
-        customGroup.strategy ?? DEFAULT_LOAD_BALANCE_STRATEGY,
-        {}
+        {
+          strategy: customGroup.strategy ?? DEFAULT_LOAD_BALANCE_STRATEGY,
+          extraFields: {},
+          groupTestUrl: customGroup.advanced?.testUrl,
+        }
       );
     }
     return {
@@ -432,10 +451,22 @@ function buildCustomGroup(context: GroupBuildContext, customGroup: CustomProxyGr
     };
   }
   if (customGroup.groupType === "url-test") {
-    return createGeneratedProxyGroup(context, customGroup.name, customGroup.groupType, resolveCustom(context.nodeOnlyNames), undefined, context.providerUse, customGroup.advanced?.testUrl);
+    return createGeneratedProxyGroup(
+      context,
+      customGroup.name,
+      customGroup.groupType,
+      resolveCustom(context.nodeOnlyNames),
+      { groupTestUrl: customGroup.advanced?.testUrl }
+    );
   }
   if (customGroup.groupType === "fallback") {
-    return createGeneratedProxyGroup(context, customGroup.name, customGroup.groupType, resolveCustom(context.nodeOnlyNames));
+    return createGeneratedProxyGroup(
+      context,
+      customGroup.name,
+      customGroup.groupType,
+      resolveCustom(context.nodeOnlyNames),
+      { groupTestUrl: customGroup.advanced?.testUrl }
+    );
   }
   if (customGroup.groupType === "load-balance") {
     return createGeneratedProxyGroup(
@@ -443,7 +474,10 @@ function buildCustomGroup(context: GroupBuildContext, customGroup: CustomProxyGr
       customGroup.name,
       customGroup.groupType,
       resolveCustom(context.nodeOnlyNames),
-      customGroup.strategy ?? DEFAULT_LOAD_BALANCE_STRATEGY
+      {
+        strategy: customGroup.strategy ?? DEFAULT_LOAD_BALANCE_STRATEGY,
+        groupTestUrl: customGroup.advanced?.testUrl,
+      }
     );
   }
   if (customGroup.groupType === "direct-first") {

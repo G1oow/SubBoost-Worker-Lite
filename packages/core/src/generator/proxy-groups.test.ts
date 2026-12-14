@@ -32,26 +32,37 @@ function customGroup(id: string, groupType: CustomProxyGroup["groupType"]): Cust
 }
 
 describe("proxy group generator", () => {
-  it("uses per-group test URLs only for automatic testing", () => {
+  it("组级测速地址对 url-test / fallback / load-balance 都生效", () => {
     const groups = generateProxyGroups({
-      nodes: [node("A")], enabledModules: ["select", "auto", "ad"],
+      nodes: [node("A")], enabledModules: ["select", "auto", "ad", "cn"],
       ruleProviderBaseUrl: "https://rules.example.com", testUrl: "https://probe.example.com/default", testInterval: 60,
-      proxyGroupAdvanced: { auto: { testUrl: "https://probe.example.com/auto" } },
+      proxyGroupAdvanced: {
+        // 内置分组必须先被改成测速/均衡类型，组级地址才会生效（否则仍是固定成员的 select）
+        auto: { groupType: "url-test", testUrl: "https://probe.example.com/auto" },
+        // 内置分组被改成 fallback / load-balance 时也用各自的测速地址
+        cn: { groupType: "fallback", testUrl: "https://probe.example.com/module-fallback" },
+        ad: { groupType: "load-balance", testUrl: "https://probe.example.com/module-balance" },
+      },
       customProxyGroups: [
         { ...customGroup("url", "url-test"), advanced: { testUrl: "https://probe.example.com/custom" } },
         { ...customGroup("filtered", "url-test"), memberSource: "filtered-nodes", advanced: { testUrl: "https://probe.example.com/filtered" } },
-        { ...customGroup("fallback", "fallback"), advanced: { testUrl: "https://probe.example.com/ignored" } },
+        { ...customGroup("fallback", "fallback"), advanced: { testUrl: "https://probe.example.com/fallback" } },
+        { ...customGroup("balance", "load-balance"), advanced: { testUrl: "https://probe.example.com/balance" } },
+        // 没填组级地址时回落全局
+        { ...customGroup("plain", "fallback") },
       ],
     });
     expect(groups.find((group) => group.name === "Custom url")?.url).toBe("https://probe.example.com/custom");
     expect(groups.find((group) => group.name === "Custom filtered")?.url).toBe("https://probe.example.com/filtered");
-    expect(groups.find((group) => group.name === "Custom fallback")?.url).toBe("https://probe.example.com/default");
-    // 内置分组成员表写死、类型固定为 select，分组级 testUrl 不再生效
-    expect(groups.find((group) => group.name === "节点选择")).toMatchObject({
-      type: "select",
-      proxies: ["A"],
-    });
-    expect(groups.find((group) => group.name === "节点选择")).not.toHaveProperty("url");
+    // 回归：fallback / load-balance 此前会静默丢掉组级地址、退回全局
+    expect(groups.find((group) => group.name === "Custom fallback")?.url).toBe("https://probe.example.com/fallback");
+    expect(groups.find((group) => group.name === "Custom balance")?.url).toBe("https://probe.example.com/balance");
+    expect(groups.find((group) => group.name === "Custom plain")?.url).toBe("https://probe.example.com/default");
+    expect(groups.find((group) => group.name === "节点选择")?.url).toBe("https://probe.example.com/auto");
+    expect(groups.find((group) => group.name === "国内直连")?.url).toBe("https://probe.example.com/module-fallback");
+    expect(groups.find((group) => group.name === "广告拦截")?.url).toBe("https://probe.example.com/module-balance");
+    // 仍是 select 的分组不输出 url（只有切到 url-test / fallback / load-balance 的才输出）
+    expect(groups.filter((group) => group.type === "select").every((group) => group.url === undefined)).toBe(true);
     expect(groups.filter((group) => group.type === "select").every((group) => group.url === undefined)).toBe(true);
   });
   it("generates module, custom, advanced-filtered, and provider-backed groups", () => {
