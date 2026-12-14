@@ -315,3 +315,24 @@ gzip 后的产物体积几乎不变（因为整体本来就会 gzip），但**�
 3. 动到 `worker/ui` 或 `packages/ui` 时，按 `AGENTS.md` 重启本地预览（`http://127.0.0.1:8799`）并交回可访问信息；
 4. `npm run version:set -- <新版本>`，`worker/ui/src/lib/changelog.ts` 补条目（用户可见项才写）；
 5. 施工记录回写本文件与 [`docs/review-todo.md`](review-todo.md)。
+
+---
+
+## 10. 施工记录
+
+### 批次① 已完成（1.13.9）
+
+| 项 | 落地内容 | 验证 |
+| --- | --- | --- |
+| P2-C | `check-ui-consistency.cjs` 的状态色规则前缀从 `text|placeholder` 扩到 `text|placeholder|bg|border(-[trblxy])|from|via|to|ring|fill|stroke`；`protocol-badge.tsx` 保留在 `skipFileSuffixes` 白名单里（它此前能过纯属规则漏了 `bg-`） | 补规则后存量代码先红 **9 处**（8 个位置，其中 `status-panel.tsx:219` 一行两处），改完转绿（245 个文件）；`ui-consistency-checker.test.ts` 新增 2 条用例 |
+| P2-C | `theme.css` 新增进度条填充令牌 `--bar-ok` / `--bar-ok-accent` / `--bar-warn` / `--bar-warn-accent` / `--bar-error`，深色块、浅色块、`@theme inline` 三处同时给值；存量 8 处改完（`status-panel.tsx` 点与两条进度条、`dashboard-panel.tsx` 两个状态点与警告卡边框） | `check:ui-consistency` 绿；浅色主题下目视核对 |
+| P2-F | `status-panel.tsx` 的源状态点保持 `aria-hidden`，紧随其后补 `<span class="sr-only">成功/失败</span>` | `render.test.ts` 断言 `sr-only` 的「成功」「失败」两个等价物存在 |
+| P2-D | `.gitignore` 加 `v2rayN-*/`（416 MB 未跟踪目录不再出现在 `git status`，**未删除**该目录） | `git check-ignore -v v2rayN-windows-64` 命中 `.gitignore:33` |
+| P2-D | `check-repo-hygiene.cjs` 新增未跟踪体积检查：纯函数 `evaluateUntrackedSizes(entries, limits?)`（单文件 > 5 MB、合计 > 50 MB 报错）+ `untrackedFiles()`（`git status --porcelain --untracked-files=all -z`）+ `statFileSize()`；无 `.git` 时优雅跳过 | 仓库根造 6 MB 未跟踪文件 → `node scripts/check-repo-hygiene.cjs` 退出码 1 并指出路径与体积；删除后退出码 0；`repo-hygiene.test.ts` 新增 4 条用例 |
+
+仍未做（按批次顺序）：P2-B（②）、P2-E（③）、P2-A 方案 A（④）。
+
+顺带登记的遗留（不在批次①范围）：
+
+- `dashboard-panel.tsx:404-416` 的源状态点同样只有颜色，但那一行相邻就有「远程 / 手动 + 名称」，读屏不缺上下文，因此本批只给状态页补文字等价物；若要全仓统一，建议与 P2-E 一起做。
+- `packages/core/src/package.json`（`version: 0.0.0` 的游离文件）仍在工作区未跟踪，属于本机产物，本批只登记、未删除。

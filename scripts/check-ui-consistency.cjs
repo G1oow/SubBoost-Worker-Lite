@@ -89,12 +89,17 @@ const themeColorRules = [
     hint: "前景只有 fg / fg-80 / fg-70 / fg-60 / fg-45 / fg-35 六档",
   },
   {
+    // 状态色的「直接写调色板」不只出现在文字上：填充、描边、渐变两端、环、图标
+    // 都会各写一套，浅色主题就跟着分叉。前缀必须覆盖这些位置，
+    // 否则规则只拦 text-* 时，bg-emerald-400 这类写法能一路过 lint。
     pattern: new RegExp(
-      BOUNDARY + VARIANT_PREFIX + String.raw`(?:text|placeholder)-(?:amber|red|emerald|green|yellow)-\d{2,3}\b`,
+      BOUNDARY +
+        VARIANT_PREFIX +
+        String.raw`(?:text|placeholder|bg|border(?:-[trblxy])?|from|via|to|ring|fill|stroke)-(?:amber|red|emerald|green|yellow)-\d{2,3}\b`,
       "g"
     ),
     prefix: "状态色直接写调色板：",
-    hint: "text-warning-note-fg / text-danger-note-fg / text-success-note-fg，或直接用 InlineNote / Badge 的 tone",
+    hint: "文字用 text-warning-note-fg / text-danger-note-fg / text-success-note-fg，填充与渐变用 bg-* / from-*（如 bg-success-note-fg、from-bar-ok），或直接用 InlineNote / Badge 的 tone",
     skipFileSuffixes: ["/components/ui/protocol-badge.tsx"],
   },
 ];

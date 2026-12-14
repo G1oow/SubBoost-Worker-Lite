@@ -377,6 +377,23 @@ P2-5、P2-6、P3-1、P3-2、P3-3、P3-5、P3-6、P3-7、P3-8、P4-1、P4-2、P4-
 - `negativeCacheKey` 把订阅 token 直接拼进 Cache API 的 key。Cache key 不进 HTTP 日志也不进 Logpush，属于可接受的取舍；若要更严，可改成把凭据先 sha256 再入 key（函数与调用点需改异步）。
 - 文档里长期写作 `AES-256-GCM`，实际实现是 AES-256-GCM。这是既有笔误，不属于本轮改动范围，建议单独修正。
 
+### 1.13.9（已完成）—— P2 批次①：卫生检查 + 调色板守护 + 状态点无障碍
+
+对应 [`docs/p2-hardening-plan.md`](p2-hardening-plan.md) 的 P2-D / P2-C / P2-F，方案与验收见该文件第 10 节「施工记录」。
+
+- **P2-C 守护缺口**：`check-ui-consistency.cjs` 只拦 `text-*`/`placeholder-*` 的状态色，
+  `bg-emerald-400`、`border-amber-500/30`、`from-amber-500` 这类写法能一路过 lint。
+  现在前缀覆盖填充、描边、渐变两端、环与图标；协议徽标保留白名单。先红 9 处、改完转绿。
+- **P2-C 存量写法**：新增 `--bar-*` 进度条令牌（两个主题块 + `@theme inline`），
+  `status-panel.tsx` 与 `dashboard-panel.tsx` 的 8 处裸调色板改成主题令牌。
+  之前浅色主题靠 `theme.css` 重映射调色板兜住，属于「碰巧没坏」。
+- **P2-F 无障碍**：状态页每行的状态点补 `sr-only` 的「成功 / 失败」，读屏不再只拿得到颜色。
+- **P2-D 仓库卫生**：`.gitignore` 覆盖本机下载的第三方客户端目录；`check-repo-hygiene.cjs`
+  新增未跟踪体积检查（单文件 5 MB / 合计 50 MB），补上「只看 `git ls-files` 导致未跟踪目录隐身」的盲区。
+
+遗留（登记，本轮不做）：`packages/core/src/package.json` 这个 `0.0.0` 游离文件仍在工作区未跟踪；
+`dashboard-panel.tsx` 的状态点未补文字等价物（同行已有名称与来源，读屏不缺上下文）。
+
 ### 1.13.8（已完成）—— 一次只读全量审查发现的 P1 三项
 
 审查范围：整仓 HEAD（1.13.7），`worker/`、`packages/`、`scripts/`、`test/` 与 CI 配置。

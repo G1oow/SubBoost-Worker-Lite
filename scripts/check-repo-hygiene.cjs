@@ -6,12 +6,13 @@
  * 1. wrangler.jsonc 的 kv_namespaces[].id 必须是占位符，不能是真实 32 位 id。
  * 2. 仓库里不得出现被跟踪的 .dev.vars / .env。
  * 3. 被跟踪的文本文件里不得出现看起来像真实密钥的字面量。
+ * 4. 未跟踪文件不得超过体积上限（本机下载的第三方目录绝不能进历史）。
  *
  * 用法：node scripts/check-repo-hygiene.cjs
  * 退出码 0 表示通过；发现问题时逐条打印并以 1 退出。
  */
 const { execFileSync } = require("node:child_process");
-const { readFileSync } = require("node:fs");
+const { readFileSync, statSync } = require("node:fs");
 const { join, resolve } = require("node:path");
 
 const { KV_ID_PLACEHOLDER } = require("./lib/deploy-config.cjs");
@@ -91,6 +92,76 @@ function isSkippedFile(relativePath) {
   return false;
 }
 
+/**
+ * 未跟踪文件的体积上限。
+ *
+ * 为什么需要这条：`git ls-files` 只看**已跟踪**文件，本机下载的第三方目录
+ * （例如解压出来的客户端文件夹，动辄几百 MB）在 `git status` 里只显示一行 `??`，
+ * 卫生检查完全看不到 —— 直到有人 `git add -A`，把它们永久锁进历史，且无法用
+ * `git rm` 清掉（历史里已经有了）。
+ */
+const UNTRACKED_FILE_LIMIT_BYTES = 5 * 1024 * 1024;
+const UNTRACKED_TOTAL_LIMIT_BYTES = 50 * 1024 * 1024;
+
+function formatSize(bytes) {
+  if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  return `${(bytes / 1024).toFixed(1)} KB`;
+}
+
+/**
+ * 评估未跟踪文件的体积，返回问题描述（空数组 = 通过）。
+ * 纯函数：入参 `[{ path, sizeBytes }]`，供单测直接调用，不依赖 git 或文件系统。
+ */
+function evaluateUntrackedSizes(entries, limits = {}) {
+  const fileLimit = limits.fileBytes ?? UNTRACKED_FILE_LIMIT_BYTES;
+  const totalLimit = limits.totalBytes ?? UNTRACKED_TOTAL_LIMIT_BYTES;
+  const findings = [];
+  let total = 0;
+  for (const entry of entries) {
+    total += entry.sizeBytes;
+    if (entry.sizeBytes > fileLimit) {
+      findings.push(
+        `未跟踪的大文件：${entry.path}（${formatSize(entry.sizeBytes)}，单文件上限 ${formatSize(fileLimit)}）` +
+          `，请加进 .gitignore 或移出仓库目录`
+      );
+    }
+  }
+  if (total > totalLimit) {
+    findings.push(
+      `未跟踪文件合计 ${formatSize(total)}（${entries.length} 个），超过上限 ${formatSize(totalLimit)}` +
+        `，请加进 .gitignore 或移出仓库目录`
+    );
+  }
+  return findings;
+}
+
+/** 列出未跟踪文件（`--untracked-files=all` 把目录展开成逐个文件，便于逐个称重） */
+function untrackedFiles(repoRoot) {
+  try {
+    const output = execFileSync("git", ["status", "--porcelain", "--untracked-files=all", "-z"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    return output
+      .split("\u0000")
+      .filter((line) => line.startsWith("?? "))
+      .map((line) => line.slice(3));
+  } catch {
+    // 不在 git 仓库里时跳过（与 trackedFiles 的取舍一致）
+    return [];
+  }
+}
+
+function statFileSize(repoRoot, relativePath) {
+  try {
+    return statSync(join(repoRoot, relativePath)).size;
+  } catch {
+    // 读不到就当 0：不让权限或竞态把检查本身变成噪音
+    return 0;
+  }
+}
+
 function trackedFiles(repoRoot) {
   try {
     const output = execFileSync("git", ["ls-files", "-z"], {
@@ -138,6 +209,13 @@ function main() {
     }
   }
 
+  // 4. 未跟踪的大文件：一次 `git add -A` 就会把它们锁进历史
+  const untracked = untrackedFiles(repoRoot).map((relativePath) => ({
+    path: relativePath,
+    sizeBytes: statFileSize(repoRoot, relativePath),
+  }));
+  for (const message of evaluateUntrackedSizes(untracked)) findings.push(message);
+
   if (findings.length > 0) {
     for (const finding of findings) console.error(`[hygiene] ${finding}`);
     console.error(`\n仓库卫生检查失败：${findings.length} 个问题`);
@@ -156,4 +234,7 @@ module.exports = {
   extractKvNamespaceIds,
   findConcreteKvNamespaceId,
   isSkippedFile,
+  evaluateUntrackedSizes,
+  UNTRACKED_FILE_LIMIT_BYTES,
+  UNTRACKED_TOTAL_LIMIT_BYTES,
 };
