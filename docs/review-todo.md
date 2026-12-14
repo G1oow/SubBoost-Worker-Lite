@@ -377,6 +377,26 @@ P2-5、P2-6、P3-1、P3-2、P3-3、P3-5、P3-6、P3-7、P3-8、P4-1、P4-2、P4-
 - `negativeCacheKey` 把订阅 token 直接拼进 Cache API 的 key。Cache key 不进 HTTP 日志也不进 Logpush，属于可接受的取舍；若要更严，可改成把凭据先 sha256 再入 key（函数与调用点需改异步）。
 - 文档里长期写作 `AES-256-GCM`，实际实现是 AES-256-GCM。这是既有笔误，不属于本轮改动范围，建议单独修正。
 
+### 1.13.16（已完成）—— 节点排序页的订阅选择改用分段滑块
+
+`config-nodes-section.tsx` 的订阅单选原先是一排 `Button`（`role="radiogroup"` / `role="radio"`），
+与同页的「每行显示几个」以及生成配置页的「规则 / 高级 JSON」两处分段控件视觉不一致。
+现在统一走 `SegmentedControl`：
+
+- 高亮块用 Motion `layoutId` 在选项间滑动，`layoutGroupId` 取 `node-canvas-subscription`，
+  不与页面里其它分段控件的共享布局串号。
+- 语义按 [`docs/frontend-guidelines.md`](frontend-guidelines.md) 第 8 节用 `tablist` / `tab` +
+  `aria-selected`；roving tabIndex、方向键、Home/End 都由组件负责，原来的
+  `handleRadioKeyDown` 直接删掉。
+- 传 `flex-wrap`：订阅多时照旧折行，不退化成一条隐藏滚动条的横向滑条。
+- `SegmentedOption` 新增可选 `title`，标签包一层 `truncate`，调用方给
+  `max-w-[min(100%,14rem)]`：长订阅名收成省略号、悬停看全名，不会再把这一行撑出横向滚动。
+- 空态（还没有订阅）行为不变。
+
+回归：`config-nodes-section.test.tsx` 的选中断言改为 `role="tab"` / `aria-selected`，方向键用例补
+「整组只有一个 Tab 落点」的前后两组断言；`motion-branches.test.ts` 新增 `title` + `truncate`
+透传断言。版本 1.13.16，更新日志补一条「变更」。
+
 ### 1.13.15（已完成）—— 第 5 条：组级测速地址对 fallback / load-balance 生效
 
 1.13.14 里只登记的这条，确认是真缺陷而不是「有意为之」：`buildTypedProxyGroup` 本来就会给
