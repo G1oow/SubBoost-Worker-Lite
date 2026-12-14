@@ -1,12 +1,20 @@
 name: CI
 
+# 触发范围与用例分配见 AGENTS.md「CI 触发与额度」：
+# 纯文档改动（*.md、docs/**）不跑 CI；覆盖率只在 PR 与 main 上生成。
 on:
   workflow_dispatch:
   pull_request:
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
   push:
     branches:
       - main
       - dev
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
 
 # 同一分支的新提交取消旧任务，避免排队浪费 CI 额度
 concurrency:
@@ -27,7 +35,15 @@ jobs:
       - run: npm audit --omit=dev --audit-level=high
       - run: npm run lint
       - run: npm run worker:typecheck
-      - run: npm run test:coverage
+      # 两套 vitest 配置的用例集相同（`test/` 下只有 regression/core 与 regression/tooling，
+      # 都已收进 vitest.config.ts 的 include），差别只在覆盖率报告与阈值门：
+      # dev 的日常提交省掉这一步，PR 与 main 仍然卡覆盖率阈值。
+      - name: 单元测试（dev 日常提交）
+        if: github.event_name == 'push' && github.ref != 'refs/heads/main'
+        run: npm run test:unit
+      - name: 覆盖率（PR 与 main）
+        if: github.event_name != 'push' || github.ref == 'refs/heads/main'
+        run: npm run test:coverage
       - run: npm run worker:build
       - name: 断言构建产物
         run: |
