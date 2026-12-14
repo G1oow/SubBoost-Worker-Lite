@@ -37,6 +37,19 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.13.11",
+    date: "2026-12-14",
+    title: "配置生成内部重构",
+    sections: [
+      {
+        label: "变更",
+        items: [
+          "Clash 配置生成拆成按阶段执行的函数、重复实现合并成一处，生成的 YAML 与上一版逐字一致：本次不发新功能，也不需要任何操作。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.13.10",
     date: "2026-12-14",
     title: "管理端首屏拆包",

@@ -377,6 +377,34 @@ P2-5、P2-6、P3-1、P3-2、P3-3、P3-5、P3-6、P3-7、P3-8、P4-1、P4-2、P4-
 - `negativeCacheKey` 把订阅 token 直接拼进 Cache API 的 key。Cache key 不进 HTTP 日志也不进 Logpush，属于可接受的取舍；若要更严，可改成把凭据先 sha256 再入 key（函数与调用点需改异步）。
 - 文档里长期写作 `AES-256-GCM`，实际实现是 AES-256-GCM。这是既有笔误，不属于本轮改动范围，建议单独修正。
 
+### 1.13.11（已完成）—— P2 批次③：`packages/core` 重复实现与超长函数
+
+对应 [`docs/p2-hardening-plan.md`](p2-hardening-plan.md) 的 P2-E 方案 1 + 方案 2（方案 3 明确不做），
+逐项数据见该文件第 5 节「施工记录」。**纯重构，没有用户可见改动**。
+
+- **重复合并**：`toTrimmedString` / `getEnabledCustomProxyGroups` / `customTargetIsDisabled`
+  统一到 `rules/custom-rule-utils.ts`（`generator/rules.ts` 与 `generator/proxy-groups.ts`
+  各删一份，共 −36 行）；协议白名单提到 `parser/canonical-fields.ts` 并导出；
+  `mergeUniqueErrors` 统一到 `parser/normalize.ts`；`safeDecodeURIComponent` 统一到
+  `parser/protocols/url-decode.ts`；IPv4 形态判定抽成新文件 `ipv4.ts` 的 `looksLikeIpv4`。
+- **保留差异的一处**：`geo/ip-country.ts` 的 `parseIpv4ToNumber` 与 `looksLikeIpv4` 语义不同
+  （前者带 0-255 校验，且模块自带 1MB 地址表、只能进 Worker 产物），只加了交叉说明注释，没有合并。
+- **阶段拆分**：`generateClashConfig` 从约 500 行拆成
+  `prepareGenerationContext` / `resolveChains` / `applyYamlOverrides` / `buildGroups` /
+  `buildRules` / `applyRenames`，主函数只剩 6 行串联；导出签名与 `collect.chains` 语义不变。
+- **逐字一致的证据**：新增 `generator/__fixtures__/{standard-template,rich-config}.yaml` +
+  `golden-output.test.ts`。独立复核方式是把 `packages/core` **临时回退到重构前**再跑该用例
+  （3 条全绿），证明 fixture 确实来自旧实现；恢复重构后再跑仍全绿。
+- **行数目标未达成（如实登记）**：`git diff --stat -- packages/core` 为 14 文件
+  **+372 / −246 = 净 +126**。原方案的「净减少 ≥150 行」做不到：六处重复本身每处只有 5–18 行，
+  合并后还要补共享定义与中文注释，而阶段拆分带来签名/返回类型/串联的开销。
+  没有为凑行数删注释或合并无关逻辑。
+- **未做（只登记）**：`parser/protocols/vmess.ts` 的 `buildNodeFromConfig`（约 176 行、20+ 分支）
+  按方案 3 不动；`generator/proxy-groups.ts` 的 `generateProxyGroups`（约 375 行）本轮也没拆。
+- **版本与更新日志**：版本号 1.13.11。纯重构版本本来不该写 changelog，但
+  `changelog.test.ts` 断言「当前 `package.json` 版本必须有条目」，所以补了一条说明
+  「生成结果与上一版逐字一致、无需操作」的条目。
+
 ### 1.13.10（已完成）—— P2 批次②：管理端首屏拆包
 
 对应 [`docs/p2-hardening-plan.md`](p2-hardening-plan.md) 的 P2-B，验收数据与施工记录见该文件第 2 节与第 10 节。

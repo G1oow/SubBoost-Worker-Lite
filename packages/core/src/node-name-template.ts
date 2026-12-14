@@ -12,6 +12,7 @@ import {
   MONITOR_TRAFFIC_TAIL_KEY,
   MONITOR_USED_KEY,
 } from "./subscription/monitor-traffic-nodes";
+import { looksLikeIpv4 } from "./ipv4";
 
 export const DEFAULT_NODE_NAME_TEMPLATE = "[{tag}]{name}";
 
@@ -113,8 +114,6 @@ export type NodeNameTemplateHit = {
   applied: boolean;
 };
 
-// IPv4 逐段写开：嵌套量词对内置正则也没必要，线性写法更快也更好读
-const IPV4_PATTERN = /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
 // 域名只做「主机名形态」判断：字母、数字、点与连字符，认不准的宁可不给
 const HOSTNAME_PATTERN = /^[A-Za-z0-9.-]+$/;
 // IPv6 只做「像不像」的宽松判断：十六进制与冒号，且不止一个冒号。够覆盖 ::1 / 2001:db8::1
@@ -253,7 +252,8 @@ export function resolveNodeRegionCode(
 export function extractNodeIp(server: string): string {
   const value = server.trim().replace(/^\[/, "").replace(/\]$/, "");
   if (!value) return "";
-  if (IPV4_PATTERN.test(value)) {
+  // 形态判定共用 `looksLikeIpv4`；范围校验（0-255）仍留在这里，手动域名那边不需要它
+  if (looksLikeIpv4(value)) {
     const octets = value.split(".").map((part) => Number(part));
     return octets.every((octet) => octet <= 255) ? value : "";
   }

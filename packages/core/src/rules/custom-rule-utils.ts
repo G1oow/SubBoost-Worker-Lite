@@ -1,4 +1,4 @@
-import type { CustomRule, CustomRuleSet } from "@subboost/core/types/config";
+import type { CustomProxyGroup, CustomRule, CustomRuleSet, ProxyGroupRuleTarget } from "@subboost/core/types/config";
 
 export const CUSTOM_RULE_TYPES = [
   "DOMAIN",
@@ -19,8 +19,39 @@ export function isCustomRuleType(value: string): value is CustomRule["type"] {
   return customRuleTypeSet.has(value);
 }
 
-function toTrimmedString(value: unknown): string {
+/**
+ * 字符串归一化：非字符串一律当空串，字符串去掉首尾空白。
+ *
+ * 规则模型、订阅配置归一化与生成器都需要这一步，统一在这里一份，避免三处实现漂移。
+ */
+export function toTrimmedString(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
+}
+
+/** 启用（未被停用）的自定义分组；`enabled` 缺省即启用 */
+export function getEnabledCustomProxyGroups(customProxyGroups: CustomProxyGroup[]): CustomProxyGroup[] {
+  return customProxyGroups.filter((group) => group && group.enabled !== false);
+}
+
+/**
+ * 规则目标是否指向一个被停用的自定义分组。
+ *
+ * 停用分组不会写进配置，指向它的自定义规则/规则集也必须一起跳过，否则会生成悬空目标。
+ */
+export function customTargetIsDisabled(
+  target: ProxyGroupRuleTarget,
+  customProxyGroups: CustomProxyGroup[]
+): boolean {
+  const disabled = customProxyGroups.filter((group) => group && group.enabled === false);
+  if (disabled.length === 0) return false;
+  if (typeof target === "object" && target?.kind === "custom") {
+    return disabled.some((group) => group.id === target.id);
+  }
+  if (typeof target === "string") {
+    const name = target.trim();
+    return Boolean(name) && disabled.some((group) => group.name.trim() === name);
+  }
+  return false;
 }
 
 function toSlug(value: string): string {

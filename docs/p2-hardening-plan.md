@@ -259,7 +259,25 @@ gzip 后的产物体积几乎不变（因为整体本来就会 gzip），但**�
 
 - 纯重构：`npm run test:unit` 全绿，且 `generator` 相关测试的输出文本**逐字不变**
   （加一个对比用例：重构前把输出存成 fixture，重构后用同一输入断言相等）。
-- 重复消除后 `packages/core` 的重复块数在一次 `git diff --stat` 里可核对（行数净减少 ≥150 行）。
+- 重复消除后 `packages/core` 的重复块数在一次 `git diff --stat` 里可核对。
+  原写法是「行数净减少 ≥150 行」，**实际做不到**：六处重复本身每处只有 5–18 行，
+  合并后还要新增共享定义与中文注释；结果见下方施工记录（净 **+126** 行，
+  减少的是 `generator/rules.ts`、`generator/proxy-groups.ts` 等处的重复块，见分解）。
+
+### 施工记录（1.13.11 已完成）
+
+| 项 | 落地内容 | 验证 |
+| --- | --- | --- |
+| 重复合并 | `toTrimmedString` / `getEnabledCustomProxyGroups` / `customTargetIsDisabled` 统一到 `rules/custom-rule-utils.ts`（`generator/rules.ts` 与 `generator/proxy-groups.ts` 各删一份，共 −36 行）；协议白名单提到 `parser/canonical-fields.ts` 并导出 `CLIENT_FINGERPRINT_PROXY_TYPES`（`mihomo/proxy-sanitizer.ts` 改 import）；`mergeUniqueErrors` 统一到 `parser/normalize.ts`；`safeDecodeURIComponent` 统一到 `parser/protocols/url-decode.ts`；IPv4 形态判定抽成新文件 `ipv4.ts` 的 `looksLikeIpv4`（`manual-domains.ts` 与 `node-name-template.ts` 共用） | 逐条 diff 核对：搬走的函数体与原实现逐字相同；`geo/ip-country.ts` 的 `parseIpv4ToNumber` 语义不同（带 0-255 校验、且模块带 1MB 地址表），按要求**保留**并加交叉说明注释 |
+| 阶段拆分 | `generateClashConfig` 拆成 `prepareGenerationContext` / `resolveChains` / `applyYamlOverrides` / `buildGroups` / `buildRules` / `applyRenames`，主函数只剩 6 行串联（原约 500 行）；导出签名 `GenerateOptions` / `BaseConfigYamlError` / `collectReservedGroupNames` / `generateClashConfig(options, collect?)` / `generateClashYaml` 全部不变 | `collect.chains` 仍带出「过滤/改名后」的真实链，黄金测试里有单独断言 |
+| 黄金基线 | `generator/__fixtures__/standard-template.yaml`（77 行）与 `rich-config.yaml`（140 行）+ `golden-cases.ts`（输入定义）+ `golden-output.test.ts`（`generateClashYaml(...)` 与 fixture `toBe` 逐字比较） | 独立复核：把 `packages/core` **临时回退到重构前**再跑该用例，3 条全绿（证明 fixture 来自旧实现）；恢复重构后再跑仍全绿 |
+| 行数 | `git diff --stat -- packages/core`：14 文件 **+372 / −246 = 净 +126**。分解：非 `index.ts` 的 13 个文件净 −11（重复块去掉、共享定义与注释补上），`generator/index.ts` 净 +137（阶段函数签名、阶段返回类型、串联与注释） | 目标「净减少 ≥150 行」未达成，原因见上；没有为凑数删注释或合并无关逻辑 |
+
+`parser/protocols/vmess.ts` 的 `buildNodeFromConfig`（约 176 行、20+ 分支）按方案 3 **未动**，只登记。
+以下是未做或需下次注意的点：
+
+- `buildNodeFromConfig` 分派表化：改动面大、vmess 兼容性风险高，建议单独一个版本做。
+- `generator/proxy-groups.ts` 的 `generateProxyGroups`（约 375 行）本轮也没拆，排在 `buildNodeFromConfig` 之后。
 
 ---
 
@@ -351,9 +369,21 @@ P2-B 的施工细节与逐项数据见上文第 2 节「施工记录」，这里
 - 分享 / age 弹窗改为 `React.lazy` 动态 import，首次打开后常驻挂载，退场动画与焦点归位不变；
 - `subscriptions-panel.test.ts` 新增 3 条回归（首屏无弹窗与 `canvas`、age 同理、源码守卫）。
 
-仍未做（按批次顺序）：P2-E（③）、P2-A 方案 A（④）。
+### 批次③ 已完成（1.13.11）
 
-顺带登记的遗留（不在批次①②范围）：
+P2-E 的施工细节见上文第 5 节「施工记录」，结论：
+
+- 六处重复实现合并到各自唯一的归属文件（`generator/rules.ts`、`generator/proxy-groups.ts`
+  各删一份，共 −36 行）；IPv4 形态判定抽成 `ipv4.ts` 的 `looksLikeIpv4`；
+- `generateClashConfig` 从约 500 行拆成六个阶段函数，主函数只剩 6 行串联，导出签名不变；
+- 黄金基线 `generator/__fixtures__/*.yaml` + `golden-output.test.ts` 做逐字比较；
+  用**重构前**代码跑同一用例也全绿（独立复核 fixture 来源）；
+- 行数目标「净减少 ≥150」未达成（实际净 +126），原因与分解已写进第 5 节；
+- `buildNodeFromConfig`、`generateProxyGroups` 未拆，只登记。
+
+仍未做（按批次顺序）：P2-A 方案 A（④，Worker 产物瘦身）。
+
+顺带登记的遗留（不在批次①②③范围）：
 
 - `dashboard-panel.tsx:404-416` 的源状态点同样只有颜色，但那一行相邻就有「远程 / 手动 + 名称」，读屏不缺上下文，因此本批只给状态页补文字等价物；若要全仓统一，建议与 P2-E 一起做。
 - `packages/core/src/package.json`（`version: 0.0.0` 的游离文件）仍在工作区未跟踪，属于本机产物，本批只登记、未删除。

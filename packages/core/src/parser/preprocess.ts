@@ -2,6 +2,8 @@ import { decodeBase64, encodeBase64 } from "./base64";
 import { tryParseJson } from "../json";
 import { looksLikePlatformConfigContent } from "./platform/parse-platform-config";
 import { isClashYamlContent } from "./content-parsers";
+import { mergeUniqueErrors } from "./normalize";
+import { safeDecodeURIComponent } from "./protocols/url-decode";
 
 export interface PreprocessSubscriptionContentResult {
   content: string;
@@ -13,20 +15,6 @@ interface SubscriptionPreprocessor {
   name: string;
   test: (content: string) => boolean;
   parse: (content: string) => { content?: string; error?: string };
-}
-
-function mergeUniqueErrors(errors: string[]): string[] {
-  return Array.from(
-    new Set(errors.filter((item) => typeof item === "string" && item.trim()).map((item) => item.trim()))
-  );
-}
-
-function safeDecodeURIComponentValue(input: string): string {
-  try {
-    return decodeURIComponent(input);
-  } catch {
-    return input;
-  }
 }
 
 function looksLikeHtmlContent(content: string): boolean {
@@ -101,7 +89,7 @@ function convertSsdSubscriptionToLinks(content: string): { content?: string; err
             : typeof parsed.airport === "string" && parsed.airport.trim()
               ? `${parsed.airport.trim()}-${index + 1}`
               : `SSD-${index + 1}`;
-        const tag = safeDecodeURIComponentValue(tagRaw);
+        const tag = safeDecodeURIComponent(tagRaw);
         const userInfo = encodeBase64(`${method}:${password}`);
         const pluginName = typeof server.plugin === "string" ? server.plugin.trim() : "";
         const pluginOpts = typeof server.plugin_options === "string" ? server.plugin_options.trim() : "";

@@ -31,6 +31,7 @@ import {
 } from "./proxy-group-modules";
 import { generateRules, resolveModuleName, resolveModuleNameFromModule } from "./rules";
 import { buildRuleSetUrlFromPath } from "@subboost/core/rules/rule-model";
+import { customTargetIsDisabled, getEnabledCustomProxyGroups } from "@subboost/core/rules/custom-rule-utils";
 import { buildTypedProxyGroup } from "./proxy-group-type";
 
 export { BUILTIN_RULE_KEYS, PROXY_GROUP_MODULES };
@@ -82,33 +83,12 @@ export type ChainMemberPlan = {
 };
 
 export { isSubscriptionInfoNodeName };
-
-function getEnabledCustomProxyGroups(customProxyGroups: CustomProxyGroup[]): CustomProxyGroup[] {
-  return customProxyGroups.filter((group) => group && group.enabled !== false);
-}
-
 function usesFilteredNodeMembers(group: CustomProxyGroup): boolean {
   return group.memberSource === "filtered-nodes";
 }
 
 function isIncludedInGroupMembers(group: CustomProxyGroup): boolean {
   return group.includeInGroupMembers === true;
-}
-
-function customTargetIsDisabled(
-  target: CustomRuleSet["target"],
-  customProxyGroups: CustomProxyGroup[]
-): boolean {
-  const disabled = customProxyGroups.filter((group) => group && group.enabled === false);
-  if (disabled.length === 0) return false;
-  if (typeof target === "object" && target?.kind === "custom") {
-    return disabled.some((group) => group.id === target.id);
-  }
-  if (typeof target === "string") {
-    const name = target.trim();
-    return Boolean(name) && disabled.some((group) => group.name.trim() === name);
-  }
-  return false;
 }
 
 /**

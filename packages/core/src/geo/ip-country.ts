@@ -35,6 +35,9 @@ const IPV4_MAX = 0xffffffff;
  * 只认最朴素的写法：`192.0.2.1`。域名、IPv6、带端口/方括号的输入一律返回 null，
  * 由调用方回退到「从名字推断」——不解析域名是刻意的取舍，生成订阅时做 DNS 查询会让
  * 耗时与失败面失控。
+ *
+ * 与 `ipv4.ts` 的 `looksLikeIpv4` 不要互相替换：那边只判形态（不校验 0-255），
+ * 这边是带范围校验的数值转换；且本模块带 1MB 地址表，反向依赖会把数据带进管理端产物。
  */
 export function parseIpv4ToNumber(value: string): number | null {
   const parts = value.trim().split(".");
