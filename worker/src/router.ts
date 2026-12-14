@@ -607,7 +607,8 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
   if (path === "/api/sources" && method === "PUT") {
     const body = await readJsonBody(request, BODY_LIMITS.sources);
     const inputs = await validateSources(body);
-    const baseUpdatedAt = readBaseUpdatedAt(requireObjectBody(body));
+    // 与其它写接口一致：body 与查询串两种写法都认，给了就必须一致（见 readBaseUpdatedAt）
+    const baseUpdatedAt = readBaseUpdatedAt(requireObjectBody(body), url);
     const sources = await store.saveSources(inputs, { baseUpdatedAt });
     // 保存源会把订阅里指向已删除源的绑定一并剔掉（见 store.saveSources），
     // 这里把剔除后的订阅一起回给管理端：否则卡片与「修改订阅」弹窗仍拿着旧的

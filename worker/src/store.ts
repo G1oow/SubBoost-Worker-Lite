@@ -487,9 +487,12 @@ export function createStore(env: Env, deps: { sleep?: (ms: number) => Promise<vo
     options: { baseUpdatedAt?: string } = {}
   ): Promise<boolean> {
     const subs = await listStoredSubscriptions();
+    // 版本校验必须在「记录还在不在」之前：另一个标签页已经删掉这条时，
+    // 老客户端拿到 404 只会原地失效，而管理端只对 409 重拉整表，
+    // 于是已删除的卡片会一直留在界面上。交由 409 让它刷新即可。
+    assertSubsVersion(subs, options.baseUpdatedAt);
     const target = subs.find((item) => item.id === id);
     if (!target) return false;
-    assertSubsVersion(subs, options.baseUpdatedAt);
     await deleteTokenIndex(target.tokenHash);
     await writeSubscriptions(subs.filter((item) => item.id !== id));
     await kv.delete(cacheKey(id));

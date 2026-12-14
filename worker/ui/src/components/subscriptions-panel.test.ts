@@ -100,6 +100,24 @@ describe("SubscriptionsPanel 修改订阅的绑定源", () => {
     });
   });
 
+  it("源被全部删除后，已存在的订阅仍然可见可操作（不再显示「请先添加源」空态）", () => {
+    render(
+      React.createElement(SubscriptionsPanel, {
+        state: { ...STATE, sources: [] },
+        onCreate: noopAsync,
+        onRotate: noopAsync,
+        onDelete: noopAsync,
+        onUpdate: noopAsync,
+      })
+    );
+
+    // 后端在源全删时仍保留订阅（空绑定，链接照常出提示节点），管理端不能把它藏起来
+    expect(screen.getByText("默认订阅")).toBeTruthy();
+    expect(screen.queryByText(/请先添加源/)).toBeNull();
+    expect(screen.getByRole("button", { name: "修改 默认订阅 的源" })).toBeTruthy();
+  });
+
+
   it("没有残留源时不存在误导性提示", async () => {
     render(
       React.createElement(SubscriptionsPanel, {

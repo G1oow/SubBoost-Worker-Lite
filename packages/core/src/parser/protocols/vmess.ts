@@ -519,7 +519,14 @@ function configRecordOf(config: VMessConfig): Record<string, unknown> {
   return config as unknown as Record<string, unknown>;
 }
 
-/** ws: `path` 可带 `?ed=N`，转成 mihomo 的 early-data 头；没有可写字段时不产出 ws-opts */
+/**
+ * ws: `path` 可带 `?ed=N`，转成 mihomo 的 early-data 头。
+ *
+ * `isHttpUpgrade` 必须单独参与「要不要产出 ws-opts」：分享串常写成
+ * `vmess://uuid@host:443?type=httpupgrade&security=tls`，没有 path/host/ed，
+ * 只看另外三个条件会把 `v2ray-http-upgrade` 两个标记静默丢掉，
+ * mihomo 于是按普通 WS 握手（vless 走的是同一条约定，见 `vless.ts`）。
+ */
 function applyVmessWsTransport(node: VMessNode, config: VMessConfig, hints: VmessTransportHints): void {
   node.network = "ws";
   const { path: wsPath, earlyData } = splitWsPathEarlyData(config.path || "/");
@@ -533,7 +540,7 @@ function applyVmessWsTransport(node: VMessNode, config: VMessConfig, hints: Vmes
         }
       : undefined;
 
-  if (wsPath !== "/" || wsHeaders || earlyData !== undefined) {
+  if (wsPath !== "/" || wsHeaders || earlyData !== undefined || hints.isHttpUpgrade) {
     node["ws-opts"] = {
       path: wsPath,
       headers: wsHeaders,

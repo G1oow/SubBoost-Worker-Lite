@@ -118,6 +118,26 @@ async function readBodyWithLimit(response: Response, budget: ByteBudget): Promis
   return new TextDecoder().decode(bytes);
 }
 
+/**
+ * 保留头的值由本模块决定：调用方传 `user-agent` / `accept`（大小写变体）时不能与模块值共存，
+ * 否则 `Headers` 会把两份值用逗号拼成一个重复头，上游看到的 UA 就变了。
+ */
+const RESERVED_REQUEST_HEADERS = new Set(["user-agent", "accept"]);
+
+function buildRequestHeaders(
+  customHeaders: Record<string, string> | undefined,
+  userAgent: string
+): Record<string, string> {
+  const headers: Record<string, string> = {};
+  for (const [name, value] of Object.entries(customHeaders ?? {})) {
+    if (RESERVED_REQUEST_HEADERS.has(name.toLowerCase())) continue;
+    headers[name] = value;
+  }
+  headers["User-Agent"] = userAgent;
+  headers.Accept = ACCEPT_HEADER;
+  return headers;
+}
+
 async function performRequest(
   url: string,
   options: Required<Pick<SafeFetchOptions, "userAgent" | "maxRedirects" | "maxBytes">> & {
@@ -147,13 +167,11 @@ async function performRequest(
     // 不再包 try/catch：原来两个分支都是 `throw err`，包一层只增加阅读成本
     const response = await fetchImpl(currentUrl, {
       method: "GET",
-      // 自定义头在前、UA/Accept 在后：调用方不能覆盖这两个由本模块决定的头。
-      // 跨主机跳转后不再带自定义头：UA / Accept 不含凭据，照发无妨。
-      headers: {
-        ...(new URL(currentUrl).host === credentialHost ? options.headers ?? {} : {}),
-        "User-Agent": options.userAgent,
-        Accept: ACCEPT_HEADER,
-      },
+      // 自定义头只在本主机带（跨主机跳转后 UA / Accept 照发，它们不含凭据）
+      headers: buildRequestHeaders(
+        new URL(currentUrl).host === credentialHost ? options.headers : undefined,
+        options.userAgent
+      ),
       redirect: "manual",
       signal,
     });

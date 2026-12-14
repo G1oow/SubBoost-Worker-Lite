@@ -573,12 +573,19 @@ export function SubscriptionsPanel({
         </Button>
       </CardHeader>
       <CardContent>
-        {state.sources.length === 0 ? (
-          <EmptyState className="animate-fade-in-up" icon={<Icon icon={Link2} size="xl" />}>
-            请先添加源，再创建订阅链接。
-          </EmptyState>
-        ) : state.subscriptions.length === 0 ? (
-          <EmptyState>还没有订阅，点击「创建订阅」生成一条链接。</EmptyState>
+        {/*
+         * 订阅优先于「先添加源」空态：源被全部删除时后端仍保留订阅（指定源的空绑定，
+         * 链接照常输出「当前订阅暂无绑定源」提示节点），这类订阅必须能看见、能改名、能删掉，
+         * 否则删完源就等于把链接管理入口一起藏了起来。
+         */}
+        {state.subscriptions.length === 0 ? (
+          state.sources.length === 0 ? (
+            <EmptyState className="animate-fade-in-up" icon={<Icon icon={Link2} size="xl" />}>
+              请先添加源，再创建订阅链接。
+            </EmptyState>
+          ) : (
+            <EmptyState>还没有订阅，点击「创建订阅」生成一条链接。</EmptyState>
+          )
         ) : (
           /*
            * 与「源管理」保持一致：每条订阅是一张独立卡片，而不是表格行。

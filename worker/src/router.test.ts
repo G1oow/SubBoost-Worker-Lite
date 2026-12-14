@@ -87,7 +87,7 @@ describe("router auth", () => {
     const response = await route(apiRequest("/api/state"), h.env, h.deps);
     expect(response.status).toBe(200);
     const body = (await response.json()) as Record<string, unknown>;
-    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.13.13" });
+    expect(body.app).toMatchObject({ name: "SubBoost Lite", version: "1.13.14" });
     expect(body.configIsDefault).toBe(true);
     expect(body.status).toBeNull();
     expect(body.statusStaleAfterMs).toBe(24 * 60 * 60 * 1000);
@@ -1907,6 +1907,39 @@ describe("router 写接口乐观并发（baseUpdatedAt）", () => {
     });
     expect(legacy.status).toBe(200);
   });
+  it("PUT /api/sources：查询串里的 baseUpdatedAt 同样生效，与 body 冲突 → 400", async () => {
+    const h = createHarness();
+    const created = await putSources(h, {
+      sources: [{ name: "a", kind: "manual", manualText: SS }],
+    });
+    const { sources } = (await created.json()) as { sources: Array<{ id: string; updatedAt: string }> };
+    const payload = (baseUpdatedAt?: string) =>
+      JSON.stringify({
+        sources: [{ id: sources[0].id, name: "a2", kind: "manual", manualText: SS }],
+        ...(baseUpdatedAt === undefined ? {} : { baseUpdatedAt }),
+      });
+
+    const putWithQuery = (version: string, body: string) =>
+      route(
+        apiRequest(`/api/sources?baseUpdatedAt=${encodeURIComponent(version)}`, {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body,
+        }),
+        h.env,
+        h.deps
+      );
+
+    // 只给查询串：过期 → 409，当前值 → 200（与其它写接口同一套读取规则）
+    expect((await putWithQuery(STALE, payload())).status).toBe(409);
+    expect((await putWithQuery(sources[0].updatedAt, payload())).status).toBe(200);
+
+    // body 与查询串都给了但不同 → 400，不能静默挑一个用
+    const mismatch = await putWithQuery(STALE, payload(sources[0].updatedAt));
+    expect(mismatch.status).toBe(400);
+    expect(await mismatch.json()).toMatchObject({ code: "VALIDATION_ERROR" });
+  });
+
 
   it("PUT /api/sources：baseUpdatedAt 不是非空字符串 → 400 VALIDATION_ERROR", async () => {
     const h = createHarness();

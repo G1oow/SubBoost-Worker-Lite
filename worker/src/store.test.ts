@@ -897,6 +897,35 @@ describe("createStore 写接口乐观并发（baseUpdatedAt）", () => {
       expect(kv.raw(KEY_SUBS), label).toBe(subsBefore);
     }
   });
+  it("删除已被别的标签页删掉的订阅：版本过期先报 409（而不是 404 留在界面上）", async () => {
+    const kept = await store.createSubscription({ name: "t", sourceIds: [] });
+    const removed = await store.createSubscription({ name: "s", sourceIds: [] });
+    // 让 s 成为「最新一条」：删掉它会把整表版本推回 t 的时间戳，
+    // 别依赖真实时钟精度（同一毫秒内创建不会推进 updatedAt）
+    await kv.put(
+      KEY_SUBS,
+      JSON.stringify(
+        storedSubscriptions(kv).map((sub) =>
+          sub.id === removed.dto.id
+            ? { ...sub, updatedAt: "2026-06-01T00:00:05.000Z" }
+            : { ...sub, updatedAt: "2026-06-01T00:00:01.000Z" }
+        )
+      )
+    );
+    const staleVersion = latestUpdatedAt(await store.listStoredSubscriptions());
+    expect(staleVersion).toBe("2026-06-01T00:00:05.000Z");
+
+    // 另一个标签页删掉了 s
+    await store.deleteSubscription(removed.dto.id);
+
+    // 老客户端仍拿旧版本：必须 409（前端只对 409 重拉整表），而不是 404 让卡片留着
+    await expect(
+      store.deleteSubscription(removed.dto.id, { baseUpdatedAt: staleVersion })
+    ).rejects.toMatchObject(CONFLICT);
+    // 版本对得上（缺省）时才是「本来就没有」
+    await expect(store.deleteSubscription(removed.dto.id)).resolves.toBe(false);
+    await expect(store.deleteSubscription(kept.dto.id)).resolves.toBe(true);
+  });
 
   it("跨记录并发：整表版本对不上就 409，哪怕改的不是同一条订阅", async () => {
     const first = await store.createSubscription({ name: "a", sourceIds: [] });
