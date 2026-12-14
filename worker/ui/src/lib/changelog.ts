@@ -37,6 +37,19 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.13.13",
+    date: "2026-12-14",
+    title: "解析与分组内部重构",
+    sections: [
+      {
+        label: "变更",
+        items: [
+          "VMess 解析与代理组生成改成按传输层、按阶段拆开的函数，生成的订阅与代理组与上一版逐字一致（黄金基线用例逐字比对）：本次不发新功能，也不需要任何操作。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.13.12",
     date: "2026-12-14",
     title: "Worker 产物体积",

@@ -377,6 +377,28 @@ P2-5、P2-6、P3-1、P3-2、P3-3、P3-5、P3-6、P3-7、P3-8、P4-1、P4-2、P4-
 - `negativeCacheKey` 把订阅 token 直接拼进 Cache API 的 key。Cache key 不进 HTTP 日志也不进 Logpush，属于可接受的取舍；若要更严，可改成把凭据先 sha256 再入 key（函数与调用点需改异步）。
 - 文档里长期写作 `AES-256-GCM`，实际实现是 AES-256-GCM。这是既有笔误，不属于本轮改动范围，建议单独修正。
 
+### 1.13.13（已完成）—— P2 批次⑤：VMess 解析与代理组生成拆分
+
+对应 [`docs/p2-hardening-plan.md`](p2-hardening-plan.md) 第 5 节方案 3，逐项数据见同文件
+「施工记录（1.13.13 已完成）」。**纯重构，没有用户可见改动**。
+
+- **`generateProxyGroups`（365 → 24 行）**：原来的闭包堆改成 `createGroupBuildContext`
+  （一次算出 `moduleNames`、`availableMemberNames` 与三档成员列表）+ `resolveModuleMemberNames` /
+  `resolveGroupProxyNames` / `createGeneratedProxyGroup` / `buildModuleGroup` / `buildCustomGroup`；
+  顺带删掉两个只声明、从未被引用的变量（`moduleBaseProxies`、`processedModules`）。
+- **`buildNodeFromConfig`（176 → 53 行）**：按传输层拆成 `applyVmessWsTransport` /
+  `applyVmessH2Transport` / `applyVmessGrpcTransport` / `applyVmessHttpTransport`，由
+  `applyVmessTransport` 分派；`applyVmessExtraFields` 收拢包编码/填充/指纹/ALPN/证书校验/ECH，
+  `resolveVmessTransportHints` 一次性解析 `host` / `path` / `edge` / gRPC 相关字段。
+- **逐字对拍的证据**：把 HEAD 版两个文件临时复制进树内，写一次性用例比较 `generateProxyGroups`
+  70 组（7 种启用分组 × 10 种选项组合）与 `parseVMess` 23 条（tcp / http 伪装 / ws / h2 / grpc /
+  httpupgrade / DingTalk UA / ECH 有 TLS 与无 TLS / 缺字段 / 越界端口 / 不支持的 `net` / vmess1 /
+  uri 风格），输出与**错误消息**逐字相同；用例跑完即删，工作区无残留。
+  黄金基线 `golden-output.test.ts` 与 216 文件 / 2300 用例同时全绿。
+- **行数**：`git diff --stat -- packages/core` 为 3 文件 **+503 / −382**（含一行版本号）。
+  减少的是单函数长度与嵌套深度，不是总行数。
+- **版本与更新日志**：版本号 1.13.13，changelog 补一条「与上一版逐字一致、无需操作」的说明。
+
 ### 1.13.12（已完成）—— P2 批次④：Worker 产物一半是 IP 库
 
 对应 [`docs/p2-hardening-plan.md`](p2-hardening-plan.md) 的 P2-A **方案 A**，实测数字见
@@ -426,7 +448,7 @@ P2-5、P2-6、P3-1、P3-2、P3-3、P3-5、P3-6、P3-7、P3-8、P4-1、P4-2、P4-
 - **fixture 换行**：`.gitattributes` 里给 `packages/core/src/generator/__fixtures__/*.yaml`
   声明 `eol=lf`。仓库 `core.autocrlf=true`，不声明的话 Windows 检出后 fixture 会变 CRLF，
   逐字比较的黄金测试在全新克隆上必红；已用 `git checkout-index` 模拟重新检出验证（CR 计数仍为 0）。
-- **未做（只登记）**：`parser/protocols/vmess.ts` 的 `buildNodeFromConfig`（约 176 行、20+ 分支）
+- **未做（只登记；已由 1.13.13 接手完成）**：`parser/protocols/vmess.ts` 的 `buildNodeFromConfig`（约 176 行、20+ 分支）
   按方案 3 不动；`generator/proxy-groups.ts` 的 `generateProxyGroups`（约 375 行）本轮也没拆。
 - **版本与更新日志**：版本号 1.13.11。纯重构版本本来不该写 changelog，但
   `changelog.test.ts` 断言「当前 `package.json` 版本必须有条目」，所以补了一条说明

@@ -280,7 +280,7 @@ gzip 后的产物体积几乎不变（因为整体本来就会 gzip），但**�
    `buildRules` / `applyRenames` 五个纯函数，主函数只负责把它们按顺序串起来。
    这是纯重构：**现有测试必须先全绿、重构后逐字对比生成结果**（`generator/index.test.ts` 已有快照式断言）。
 3. **`buildNodeFromConfig` 的 20+ 分支**：改成分派表（`type → builder`），每个协议一个 builder。
-   改动面大，且 `vmess` 是最容易出兼容性问题的协议，建议**这一轮不做**，只登记。
+   改动面大，且 `vmess` 是最容易出兼容性问题的协议，所以**单独一个版本做**（1.13.13，见下方施工记录）。
 
 ### 验收
 
@@ -300,11 +300,20 @@ gzip 后的产物体积几乎不变（因为整体本来就会 gzip），但**�
 | 黄金基线 | `generator/__fixtures__/standard-template.yaml`（77 行）与 `rich-config.yaml`（140 行）+ `golden-cases.ts`（输入定义）+ `golden-output.test.ts`（`generateClashYaml(...)` 与 fixture `toBe` 逐字比较） | 独立复核：把 `packages/core` **临时回退到重构前**再跑该用例，3 条全绿（证明 fixture 来自旧实现）；恢复重构后再跑仍全绿 |
 | 行数 | `git diff --stat -- packages/core`：14 文件 **+372 / −246 = 净 +126**。分解：非 `index.ts` 的 13 个文件净 −11（重复块去掉、共享定义与注释补上），`generator/index.ts` 净 +137（阶段函数签名、阶段返回类型、串联与注释） | 目标「净减少 ≥150 行」未达成，原因见上；没有为凑数删注释或合并无关逻辑 |
 
-`parser/protocols/vmess.ts` 的 `buildNodeFromConfig`（约 176 行、20+ 分支）按方案 3 **未动**，只登记。
-以下是未做或需下次注意的点：
+`buildNodeFromConfig`（约 176 行、20+ 分支）与 `generateProxyGroups`（约 365 行）在 1.13.11 里按方案 3
+**未动**、只登记，已在 **1.13.13** 单独一个版本拆完：
 
-- `buildNodeFromConfig` 分派表化：改动面大、vmess 兼容性风险高，建议单独一个版本做。
-- `generator/proxy-groups.ts` 的 `generateProxyGroups`（约 375 行）本轮也没拆，排在 `buildNodeFromConfig` 之后。
+### 施工记录（1.13.13 已完成）
+
+| 项 | 落地内容 | 验证 |
+| --- | --- | --- |
+| `generateProxyGroups` 拆分（365 → 24 行） | 闭包堆换成 `createGroupBuildContext`（一次性算出 `moduleNames`、`availableMemberNames` 与三档成员列表 `allMemberNames` / `memberNames` / `nodeOnlyNames`）+ 纯函数 `resolveModuleMemberNames` / `resolveGroupProxyNames` / `createGeneratedProxyGroup` / `buildModuleGroup` / `buildCustomGroup`；`proxy-groups.ts` 545 → 592 行（拆出的函数各自带签名与中文注释）。顺带删掉两个只声明、从未被引用的变量 `moduleBaseProxies` 与 `processedModules` | 见「逐字对拍」与单测 |
+| `buildNodeFromConfig` 拆分（176 → 53 行） | 按传输层拆成 `applyVmessWsTransport` / `applyVmessH2Transport` / `applyVmessGrpcTransport` / `applyVmessHttpTransport`，由 `applyVmessTransport` 分派；`applyVmessExtraFields` 收拢包编码/填充/指纹/ALPN/证书校验/ECH；`resolveVmessTransportHints` 一次性解析 `host` / `path` / `edge` / gRPC 相关字段。`vmess.ts` 639 → 713 行 | 同上 |
+| 逐字对拍 | 把 HEAD 版两个文件临时复制进树内，写一次性用例对拍：`generateProxyGroups` **70 组**（7 种启用分组 × 10 种选项组合：provider、组名覆盖、五类高级分组类型、6 种自定义组 × 3 种成员来源、链式成员收敛、`ruleMode`）+ `parseVMess` **23 条**（tcp / http 伪装 / ws / h2 / grpc / httpupgrade / DingTalk UA / ECH 有 TLS 与无 TLS / 缺字段 / 越界端口 / `quic` 不支持 / vmess1 / uri 风格） | 输出与**错误消息**逐字相同；用例跑完即删，工作区无残留；黄金基线 `golden-output.test.ts` 与 2300 条单测同时全绿 |
+
+行数没有减少（`git diff --stat -- packages/core`：3 文件 **+503 / −382**，含一行版本号），
+减少的是单个函数的长度与嵌套深度：新文件里最长的三个函数是 `createGroupBuildContext` 98 行、
+`buildModuleGroup` 85 行、`buildCustomGroup` 80 行，不再有 300 行级的「一个函数管全部」。
 
 ---
 
@@ -419,8 +428,8 @@ P2-A 方案 A 的明细见上文第 1 节「施工记录」与 [`docs/p2-hardeni
 - 同步查表 API 未变，`await ensureIpCountryReady()` 只加在 Worker 的六个入口；
 - 解码失败或运行时没有 `DecompressionStream` 时退化为「查不到」，订阅照常生成。
 
-四个批次全部完成。仍未做（按性价比与风险另开版本）：P2-A 方案 B（数据挪 KV / 静态资源）、
-`buildNodeFromConfig` 分派表化、`generateProxyGroups` 拆分、ESLint type-checked（P3-4）。
+四个批次全部完成。**批次⑤（1.13.13）** 把 `buildNodeFromConfig` 与 `generateProxyGroups` 拆完（逐字对拍见第 5 节）。
+仍未做（按性价比与风险另开版本）：P2-A 方案 B（数据挪 KV / 静态资源）、ESLint type-checked（P3-4）。
 
 顺带登记的遗留（不在批次①~④范围）：
 
