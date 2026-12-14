@@ -1,0 +1,317 @@
+# P2 加固方案（待讨论）
+
+> 来源：1.13.8 之前的一次整仓只读审查（HEAD = v1.13.7），结论与 P1 的施工记录见
+> [`docs/review-todo.md`](review-todo.md) 的「1.13.8」小节。本文只处理 P2：
+> **P1 是「会丢数据 / 会漏凭据」，P2 是「不该这样，但当前不丢数据」**。
+> 每一项都写了「现状 → 影响 → 方案（含备选与取舍）→ 验收」，方案不是定稿，等讨论。
+
+---
+
+## 0. 范围与明确不做
+
+| 编号 | 主题 | 会动到的地方 | 用户可感知 |
+| --- | --- | --- | --- |
+| P2-A | Worker 产物一半是 IP 库 | `packages/core/src/geo/`、`scripts/build-ip-country-data.cjs`、`worker/src/node-renames.ts` | 冷启动、免费版配额 |
+| P2-B | 管理端单 chunk 909 KB，重依赖全在首屏 | `worker/ui/src/app.tsx`、分享弹窗、拖拽列表 | 首屏时间、移动端流量 |
+| P2-C | 调色板守护只拦 `text-*`，`bg-`/`border-`/`from-` 漏网 | `scripts/check-ui-consistency.cjs` + 8 处存量写法 | 浅色主题一致性 |
+| P2-D | 仓库卫生：416 MB 未跟踪目录、游离 `package.json` | `.gitignore`、`scripts/check-repo-hygiene.cjs` | 无（防事故） |
+| P2-E | `packages/core` 的重复实现与超长函数 | `packages/core/src/{generator,rules,parser}/` | 无（可维护性） |
+| P2-F | 状态点只有颜色，读屏拿不到等价信息 | `worker/ui/src/components/status-panel.tsx` | 无障碍 |
+
+明确不做（沿用既有结论，别再重新讨论）：
+
+- **不引入数据库 / Durable Objects 存业务数据**：`P1-2` 的结构性重写仍在「单记录 + 索引」这条路上，
+  与本文无关。
+- **不给前端加虚拟化**：与跨行拖拽不兼容，见 `AGENTS.md` 已知陷阱与 `review-todo.md` 的「明确不做」。
+- **不为包体引入新的构建插件**：`vite` 自带 `build.rollupOptions.output.manualChunks` 与
+  `React.lazy` 足够，不引入 rollup 分析器之类的额外依赖（`npm run worker:build` 已有 chunk 体积警告）。
+- **不动 `wrangler.jsonc` 的 `compatibility_date` / `compatibility_flags`**：与本文无关，改动风险远大于收益。
+
+---
+
+## 1. P2-A Worker 产物一半是 IP 库数据
+
+### 现状
+
+实测（`npx wrangler deploy --dry-run --outdir <tmp>`，v1.13.7）：
+
+- Worker 脚本 **2188.8 KiB 原始 / 724.0 KiB gzip**。
+- 其中 `IP_COUNTRY_RUNS` + `IP_COUNTRY_CODES` 两段字面量 **≈1.14 MB（gzip 488.1 KB）**，
+  占 gzip 后体积的 **67%**。
+- 数据只被 [`packages/core/src/geo/ip-country.ts`](../packages/core/src/geo/ip-country.ts) 使用，
+  而该模块只被 [`worker/src/node-renames.ts`](../worker/src/node-renames.ts) 引用——管理端产物不含它（这一点做对了）。
+
+### 影响
+
+- 免费版 Worker 的脚本上限是 gzip 后 3 MiB，现在还剩约 2.3 MiB 余量，**不是悬崖**；
+  但每个 isolate 冷启动都要把 1.14 MB 字面量解析成字符串并建表，冷启动 CPU 有实打实的成本。
+- `Lite` 是这个项目的定位，产物一半是「可选功能（`{flag}` / `{region}` 模板）」的数据，
+  与定位不符；用户不用节点命名模板时也要为它付启动成本。
+
+### 方案（三条，建议组合 A + C）
+
+**A. 只保留国家码表 + 按需解码（保守，必做）**
+`runs` 是 varint + 索引的紧凑格式，但**字面量本身仍是 base64**。改成
+「构建期压缩 + 运行时 `DecompressionStream("gzip")` 解码」：数据以 gzip+base64 存放，
+`ip-country.ts` 首次查询时异步解码并缓存。收益：字面量从 1.14 MB 降到约 0.49 MB，
+gzip 后的产物体积几乎不变（因为整体本来就会 gzip），但**运行时解析的字符串小一半**。
+
+> 注意：这不减少上传体积，只减少「解析 + 常驻内存」。如果目标是上传体积，看 B。
+
+**B. 把数据挪出脚本，走 KV / 静态资源（收益最大，改动最大）**
+表放进 `worker/dist` 静态资源或 KV，`ip-country.ts` 改为首次查询时 `fetch` + 缓存。
+收益：脚本从 2.19 MB 降到约 1.05 MB（gzip 约 236 KB），冷启动最省。
+代价：引入一次 IO 与失败分支（找不到数据时 `{flag}` 要退化成默认值），
+且本地 `wrangler dev` 与演示构建都要能拿到这份数据。**建议单独一个版本做，先看 A 的效果够不够**。
+
+**C. 让 `{flag}`/`{region}` 变成显式可选能力（方案确定，成本低）**
+在管理端的节点命名模板里，把 `{flag}`/`{region}` 标成「需要 IP 库」并在界面上说明体积代价；
+若用户从未用过这两个占位符，产物里仍会打包（静态 import），所以这条只能改善**认知**，不改善体积。
+真正的开关是 B。
+
+### 验收
+
+- `npx wrangler deploy --dry-run` 的 gzip 体积与原始体积记进 `docs/p2-hardening-build.md`（施工单）。
+- 新增回归测试：`ip-country.test.ts` 覆盖「解码失败 → 查询退化为空串」，不抛异常。
+- `npm run worker:build` 后 `worker/dist/assets/*.js` 里**不出现** `IP_COUNTRY_RUNS`（现在就没有，防回归）。
+
+---
+
+## 2. P2-B 管理端单 chunk 909 KB，重依赖全在首屏
+
+### 现状
+
+- `worker/dist/assets/index-*.js` = **908.6 KB**（单个 chunk），CSS 114.7 KB；`worker:build` 已经在报 chunk 体积警告。
+- 全仓 **0 处** `React.lazy` / 动态 `import()`（`demo/*` 的动态加载除外）。
+- 首屏依赖链：
+  - `qrcode.react`（分享弹窗）→ `subscription-share-dialog.tsx` → `subscriptions-panel.tsx` → `app.tsx`；
+  - `@dnd-kit/*`（拖拽排序）→ `packages/ui/src/components/ui/sortable-list.tsx` → 各面板。
+
+### 影响
+
+首屏必须下载并解析「二维码生成 + 拖拽引擎」，而这两者只在打开分享弹窗 / 开始拖拽时才用到。
+移动端（这个项目的主要使用场景之一）流量与 TTI 都为此付费。
+
+### 方案
+
+1. **`manualChunks` 按依赖拆 vendor chunk**：`react`、`qrcode.react`、`@dnd-kit/*` 各归一组。
+   只做这一步就能让主 chunk 变小，但总量不变（仍要下载），属于「先止血」。
+2. **`React.lazy` + `Suspense` 懒加载分享弹窗与 age 弹窗**（`qrcode.react` 只被它们引用）。
+   这是真正减少首屏字节的一步；弹窗有 `DialogDescription` 缺失的历史坑，懒加载不会改变 a11y 结构。
+3. **拖拽列表改为「按需启用」**：`sortable-list.tsx` 只在条目数 ≥2 且用户点「排序」时加载
+   `@dnd-kit/*`。备选：保留常驻，但接受它留在主 chunk——需要讨论，见下。
+
+### 待讨论的取舍
+
+- **拖拽要不要也懒加载？** 懒加载会让「第一次拖拽」有一次网络往返（几十 ms），
+  与 `AGENTS.md` 里「常驻覆盖层不许用位移」那类体验约束不冲突，但会破坏「按下即拖」的直觉。
+  倾向：**先做 1 + 2，观察主 chunk 是否已降到可接受区间**，拖拽留到下一轮再定。
+- 拆分会让 `worker/dist/assets` 出现多个 chunk，`wrangler.jsonc` 的 `assets` 配置不用改，
+  但 CI 的「断言构建产物」脚本按 `assets` 目录非空判断，仍然通过。
+
+### 验收
+
+- `worker:build` 无 chunk 体积警告，主 chunk < 600 KB（原始）。
+- 新增回归：`worker/ui/src/components/render.test.ts` 或新用例断言「首屏不请求分享弹窗的 chunk」——
+  用 `vi.mock` 拦 `import("qrcode.react")` 计数更稳，不做像素级断言。
+- 本地预览（`http://127.0.0.1:8799`）手动过一遍：订阅页 → 分享弹窗 → 拖拽排序，行为不变。
+
+---
+
+## 3. P2-C 调色板守护只拦 `text-*`，`bg-`/`border-`/`from-` 漏网
+
+### 现状
+
+[`scripts/check-ui-consistency.cjs`](../scripts/check-ui-consistency.cjs) 里状态色规则是：
+
+```js
+/(?:text|placeholder)-(?:amber|red|emerald|green|yellow)-\d{2,3}\b/
+```
+
+只覆盖 `text-` / `placeholder-` 前缀，于是这些能过 lint：
+
+| 位置 | 写法 |
+| --- | --- |
+| `worker/ui/src/components/status-panel.tsx:78` | `bg-emerald-400` / `bg-red-400`（状态点） |
+| `worker/ui/src/components/status-panel.tsx:88` | `bg-gradient-to-r from-primary-500 to-indigo-400` |
+| `worker/ui/src/components/status-panel.tsx:217` / `:219` | `bg-red-400` / `from-amber-500 to-amber-400`（占比条） |
+| `worker/ui/src/components/dashboard-panel.tsx:411` / `:413` | `bg-red-400` / `bg-emerald-400`（刷新指示点） |
+| `worker/ui/src/components/dashboard-panel.tsx:476` | `border-amber-500/30` |
+
+### 影响
+
+**视觉没破**：[`packages/ui/src/styles/theme.css`](../packages/ui/src/styles/theme.css) 已经在
+`[data-theme="light"]` 里重映射了这些调色板变量（`--color-red-400`、`--color-emerald-*`、`--color-amber-*`）。
+问题在于**规范说禁、守护不拦**：`AGENTS.md` 写了「裸调色板状态色一律拒绝」，脚本却放行，
+下一个人照着存量写，就会写出真正不随主题走的颜色。
+
+### 方案
+
+1. **先补规则再收存量**：把 `PaletteColorRules` 的 `text|placeholder` 扩成
+   `text|placeholder|bg|border|from|via|to|ring|fill|stroke`，并在同一处登记
+   `protocol-badge.tsx` 的既有例外（协议标识色，`AGENTS.md` 已认定是唯一例外——
+   现在它是靠「规则漏了 `bg-`」偶然通过的，补规则后必须显式加白名单，否则会误红）。
+2. 改 8 处存量为主题令牌：状态点/占比条用 `bg-success-note-fg` / `bg-danger-note-fg` /
+   `bg-warning-note-*`，边框用 `border-warning-note-border`。
+   `status-panel.tsx` 的渐变（`from-primary-500 to-indigo-400`）需要新增一个
+   `--gradient-*` 令牌，两个主题块一起加。
+3. 顺带把 `status-panel.tsx:76-79` 的问题一起解（见 P2-F）。
+
+### 待讨论
+
+- **协议徽标到底是例外还是应该有自己的令牌？** 现状是 12 个硬编码调色板组合。
+  两个选择：显式白名单（改动小），或新增 `--badge-proto-*` 令牌族（12 个变量 × 2 主题，改动大但彻底）。
+  倾向白名单，因为协议标识色本来就该跟主题解耦。
+
+### 验收
+
+- `npm run check:ui-consistency` 在**补规则后的存量代码上先红**（把 8 处逐条确认），再改到绿。
+- 新增一条 `scripts/check-ui-consistency.test.ts`（若没有则新建）断言：
+  `bg-emerald-400` 被拒、`bg-success-note-fg` 通过、`protocol-badge.tsx` 的白名单生效。
+- 本地预览切浅色主题，状态页与仪表板的点/条颜色与正文一致（截图附在 PR 里）。
+
+---
+
+## 4. P2-D 仓库卫生：416 MB 未跟踪目录 + 游离 `package.json`
+
+### 现状
+
+- `v2rayN-windows-64/`：**40 个文件 / 416.4 MB**，`git status` 里是未跟踪，**没有被 `.gitignore` 覆盖**
+  （`git check-ignore` 退出码 1）。
+- [`scripts/check-repo-hygiene.cjs`](../scripts/check-repo-hygiene.cjs) 只遍历 `git ls-files`，
+  **永远看不到未跟踪文件**，所以 `npm run lint` 全绿。
+- `packages/core/src/package.json`：100 字节，`{"name":"@subboost/core","version":"0.0.0", ...}`，
+  和真正的 [`packages/core/package.json`](../packages/core/package.json) 重名。
+  `check:version` 只校验 `PACKAGE_FILES` 里登记的 5 个路径，这个游离文件它管不到。
+
+### 影响
+
+一次 `git add -A` 就能把 416 MB 第三方二进制塞进历史（不可逆，且违反仓库的脱敏红线精神）；
+游离 `package.json` 若被提交，会让 `@subboost/core/*` 的模块解析在 `src/` 下多出一套映射。
+
+### 方案
+
+1. `.gitignore` 加 `v2rayN-*/`（以及通用的 `*-windows-*/`？倾向只加具体目录，别宽到误伤）。
+   这两项都是**本机工作区产物**，不删除用户文件，只让它不再出现在 `git status` 里。
+2. `check-repo-hygiene.cjs` 增加一条**未跟踪文件体积检查**：
+   `git status --porcelain --untracked-files=all` → 对每个 `??` 条目 `stat`，
+   单文件 >5 MB 或单目录累计 >50 MB 就报错并提示「加进 .gitignore 或移出仓库」。
+   注意：在无 `.git` 的副本里要优雅跳过（`review-todo.md` 的待确认事项里正有这条）。
+3. 游离 `packages/core/src/package.json` 的处理属于**用户工作区**决定：
+   它不是我生成的（本审查开始时就在），所以只登记、不擅自删除。
+
+### 验收
+
+- `git status --short` 只剩用户真正在改的文件。
+- 新检查能在临时副本里复现一次红：造一个 6 MB 的未跟踪文件 → `npm run lint` 报错 → 删掉后绿。
+- 无 `.git` 环境下 `npm run check:repo-hygiene` 不崩（补一条单测）。
+
+---
+
+## 5. P2-E `packages/core` 的重复实现与超长函数
+
+### 现状（逐字重复 / 逻辑同构）
+
+| 重复 | 位置 |
+| --- | --- |
+| `getEnabledCustomProxyGroups` / `customTargetIsDisabled` 逐字相同 | `generator/rules.ts:112`、`:116` ↔ `generator/proxy-groups.ts:86`、`:98` |
+| 协议白名单数组各一份 | `mihomo/proxy-sanitizer.ts:27` ↔ `templates/canonical-fields.ts:12` |
+| `mergeUniqueErrors` | `parser/normalize.ts:19` ↔ `parser/preprocess.ts:18` |
+| `safeDecodeURIComponent*` | `parser/base64.ts:5` ↔ `parser/preprocess.ts:24` |
+| `toTrimmedString` | `rules/rule-model.ts:18`、`subscription/config-utils.ts:34`、`rules/custom-rule-utils.ts:22` |
+| IPv4 判定 | `manual-domains.ts:23`、`node-name-template.ts:117`、`geo/ip-country.ts:39` |
+
+超长函数（行数为估算，按当前文件计）：
+
+- `generator/index.ts` 的 `generateClashConfig`：**约 500 行**（YAML 补丁 → 链 → 组 → 规则 → 改名全串联）。
+- `generator/proxy-groups.ts` 的 `generateProxyGroups`：**约 375 行**。
+- `parser/protocols/vmess.ts` 的 `buildNodeFromConfig`：**约 176 行**，20+ 分支散射赋值。
+
+### 影响
+
+纯逻辑层是全仓测试最厚的部分（19.7k 行源码 / 18.6k 行测试），重复实现意味着同一处行为要在
+两三处同步改；超长函数则让「生成一份 YAML」这件事无法局部推理，是后续最容易出回归的地方。
+
+### 方案（按性价比排序，建议只做前两项）
+
+1. **合并逐字重复**（低风险，纯搬家）：`custom-rule-utils.ts` 里已经有 `customTargetIsDisabled` 的
+   同名实现，把 `rules.ts` / `proxy-groups.ts` 各一份的写法统一到这里，改一处即可。
+   协议白名单提到 `templates/canonical-fields.ts` 并导出，`proxy-sanitizer.ts` 改为 import。
+2. **`generateClashConfig` 拆阶段函数**：`applyYamlOverrides` / `resolveChains` / `buildGroups` /
+   `buildRules` / `applyRenames` 五个纯函数，主函数只负责把它们按顺序串起来。
+   这是纯重构：**现有测试必须先全绿、重构后逐字对比生成结果**（`generator/index.test.ts` 已有快照式断言）。
+3. **`buildNodeFromConfig` 的 20+ 分支**：改成分派表（`type → builder`），每个协议一个 builder。
+   改动面大，且 `vmess` 是最容易出兼容性问题的协议，建议**这一轮不做**，只登记。
+
+### 验收
+
+- 纯重构：`npm run test:unit` 全绿，且 `generator` 相关测试的输出文本**逐字不变**
+  （加一个对比用例：重构前把输出存成 fixture，重构后用同一输入断言相等）。
+- 重复消除后 `packages/core` 的重复块数在一次 `git diff --stat` 里可核对（行数净减少 ≥150 行）。
+
+---
+
+## 6. P2-F 状态点只有颜色，读屏拿不到等价信息
+
+### 现状
+
+`worker/ui/src/components/status-panel.tsx:76-79` 的源状态点：
+
+```tsx
+<span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", entry.ok ? "bg-emerald-400" : "bg-red-400")}
+      aria-hidden />
+```
+
+点本身 `aria-hidden`，而同一行里没有「成功 / 失败」的文字等价物（成功的行不显示文字）。
+
+### 影响
+
+`npm run lint` 的 `jsx-a11y` 通过，因为 `aria-hidden` 是合法写法；但对读屏用户来说，
+「哪一行失败了」这件事只剩颜色编码，等于没有信息。
+
+### 方案
+
+1. 状态点改为 `<span className="sr-only">{entry.ok ? "成功" : "失败"}</span>` + 视觉点保持 `aria-hidden`
+   （或用 `role="img"` + `aria-label`，二选一，别两套并存）。
+2. 同一个点也是 P2-C 的存量写法，两件事一次改完（`bg-emerald-400` → `bg-success-note-fg`）。
+
+### 验收
+
+- 组件测试断言 `getByText("失败")` 在失败行存在（语义断言，不断言类名）。
+- 手动：读屏（NVDA / VoiceOver 任一）过一遍状态页，能听出失败行。
+
+---
+
+## 7. 附：P3 小项（不占本文篇幅，登记备查）
+
+- **ESLint 未开 type-checked**（`review-todo.md` 的 `P3-4`，已确认本轮不做）。
+- **`AGENTS.md` 的依赖清单漂移**：文档写「运行时只依赖 React / lucide-react / qrcode.react /
+  `@dnd-kit/*` / `@subboost/*`」，但 `packages/core` 实际依赖 `js-yaml`、`peggy`、`safe-regex2`。
+  改文档即可（一行）。
+- **`log.ts` 的脱敏只匹配字面前缀**：`/sub%2F<token>` 这类编码路径不会被抹。按现有路由匹配方式
+  走不到 `/sub/` 分支，且日志只记 ≥500 或 ≥5 s 的请求，**未构造出可达路径**，按低风险登记。
+
+---
+
+## 8. 分工与文件所有权（避免并行冲突）
+
+| 项 | 主要文件 | 可能冲突 |
+| --- | --- | --- |
+| P2-A | `packages/core/src/geo/*`、`scripts/build-ip-country-data.cjs` | 与 P2-E 都在 `packages/core`，但目录不重叠 |
+| P2-B | `worker/ui/src/app.tsx`、`subscription-share-dialog.tsx`、`packages/ui/src/components/ui/sortable-list.tsx` | 与 P2-C / P2-F 都在 `worker/ui`，**不要同时改 `app.tsx`** |
+| P2-C | `scripts/check-ui-consistency.cjs` + `status-panel.tsx`、`dashboard-panel.tsx`、`theme.css` | 与 P2-F 冲突（同一个文件），**建议合并成一个施工单** |
+| P2-D | `.gitignore`、`scripts/check-repo-hygiene.cjs` | 无 |
+| P2-E | `packages/core/src/{generator,rules,parser,mihomo,templates}/` | 与 P2-A 同在 `packages/core`，目录不重叠 |
+| P2-F | `status-panel.tsx` | 与 P2-C 冲突，见上 |
+
+建议批次：**① P2-D + P2-C + P2-F（安全/卫生/无障碍，一天）→ ② P2-B（首屏）→ ③ P2-E（纯重构）→ ④ P2-A（产物，单独一个版本）**。
+
+## 9. 完成判据
+
+每个施工单项都要满足：
+
+1. `npm run lint && npm run test:unit && npm run worker:typecheck && npm run worker:build` 四项全绿；
+2. 行为变更要有能复现原问题的回归测试，纯重构要有「重构前后输出逐字一致」的证据；
+3. 动到 `worker/ui` 或 `packages/ui` 时，按 `AGENTS.md` 重启本地预览（`http://127.0.0.1:8799`）并交回可访问信息；
+4. `npm run version:set -- <新版本>`，`worker/ui/src/lib/changelog.ts` 补条目（用户可见项才写）；
+5. 施工记录回写本文件与 [`docs/review-todo.md`](review-todo.md)。
