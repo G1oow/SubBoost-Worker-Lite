@@ -468,6 +468,38 @@ export function App() {
     void loadState().catch(() => {});
   };
 
+  /**
+   * 本地持有的订阅表版本。
+   *
+   * 订阅侧所有写接口都在改同一张 `meta:subs`：比较的版本必须是整张表的
+   * （`latestUpdatedAt`）。只比某一条记录的 updatedAt 挡不住
+   * 「A 改订阅 1、B 改订阅 2」这种互相整表覆盖。
+   */
+  const subsBaseUpdatedAt = (): string => (state ? latestUpdatedAt(state.subscriptions) : "");
+
+  /**
+   * 订阅写接口的统一入口：没有 JSON body 的几个把版本放在查询串里。
+   *
+   * 409 交给 `handleWriteConflict` 提示并重拉；错误继续往上抛，
+   * 让弹窗保留用户正在编辑的内容并展示服务端给的原因。
+   */
+  const sendSubscriptionWrite = async <T,>(
+    method: "POST" | "PATCH" | "DELETE",
+    path: string,
+    body?: unknown
+  ): Promise<T> => {
+    const baseUpdatedAt = subsBaseUpdatedAt();
+    const target = baseUpdatedAt
+      ? `${path}?baseUpdatedAt=${encodeURIComponent(baseUpdatedAt)}`
+      : path;
+    try {
+      return await client.send<T>(method, target, body);
+    } catch (err) {
+      handleWriteConflict(err);
+      throw err;
+    }
+  };
+
   const commitSources = async (sources: SourceInput[], baseUpdatedAt: string): Promise<void> => {
     const result = await client.send<SaveSourcesResponse>("PUT", "/api/sources", {
       sources,
@@ -597,14 +629,25 @@ export function App() {
     sourceMode: SubscriptionSourceMode;
     chainIds: string[];
   }) => {
-    const result = await client.send<SubscriptionResponse>("POST", "/api/subscriptions", input);
-    setState((current) =>
-      current ? { ...current, subscriptions: [...current.subscriptions, result.subscription] } : current
-    );
+    const baseUpdatedAt = subsBaseUpdatedAt();
+    try {
+      const result = await client.send<SubscriptionResponse>("POST", "/api/subscriptions", {
+        ...input,
+        ...(baseUpdatedAt ? { baseUpdatedAt } : {}),
+      });
+      setState((current) =>
+        current
+          ? { ...current, subscriptions: [...current.subscriptions, result.subscription] }
+          : current
+      );
+    } catch (err) {
+      handleWriteConflict(err);
+      throw err;
+    }
   };
   const handleUpdateSubscription = async (id: string, patch: SubscriptionUpdatePatch) => {
-    // 乐观并发：带上这条订阅的 updatedAt，服务端比对不一致同样回 409
-    const baseUpdatedAt = state?.subscriptions.find((item) => item.id === id)?.updatedAt ?? "";
+    // 乐观并发：带上本地那份订阅表的版本（服务端比较的也是整张表，因为写的就是整张表）
+    const baseUpdatedAt = subsBaseUpdatedAt();
     try {
       const result = await client.send<SubscriptionResponse>(
         "PATCH",
@@ -629,7 +672,7 @@ export function App() {
   };
 
   const handleRotateSubscription = async (id: string) => {
-    const result = await client.send<SubscriptionResponse>(
+    const result = await sendSubscriptionWrite<SubscriptionResponse>(
       "POST",
       `/api/subscriptions/${encodeURIComponent(id)}/rotate`
     );
@@ -647,7 +690,7 @@ export function App() {
 
   /** 短链与 token 链接指向同一条订阅；生成后按 id 替换该项，弹窗与列表立即刷新 */
   const handleCreateShortLink = async (id: string) => {
-    const result = await client.send<SubscriptionResponse>(
+    const result = await sendSubscriptionWrite<SubscriptionResponse>(
       "POST",
       `/api/subscriptions/${encodeURIComponent(id)}/short-link`
     );
@@ -664,7 +707,7 @@ export function App() {
   };
 
   const handleRevokeShortLink = async (id: string) => {
-    const result = await client.send<SubscriptionResponse>(
+    const result = await sendSubscriptionWrite<SubscriptionResponse>(
       "DELETE",
       `/api/subscriptions/${encodeURIComponent(id)}/short-link`
     );
@@ -682,7 +725,7 @@ export function App() {
 
   /** 轮换短链：旧短码立即失效，token 链接不变；弹窗与列表按 id 替换该项 */
   const handleRotateShortLink = async (id: string) => {
-    const result = await client.send<SubscriptionResponse>(
+    const result = await sendSubscriptionWrite<SubscriptionResponse>(
       "POST",
       `/api/subscriptions/${encodeURIComponent(id)}/short-link/rotate`
     );
@@ -699,7 +742,7 @@ export function App() {
   };
 
   const handleDeleteSubscription = async (id: string) => {
-    await client.send<void>("DELETE", `/api/subscriptions/${encodeURIComponent(id)}`);
+    await sendSubscriptionWrite<void>("DELETE", `/api/subscriptions/${encodeURIComponent(id)}`);
     setState((current) =>
       current
         ? { ...current, subscriptions: current.subscriptions.filter((item) => item.id !== id) }

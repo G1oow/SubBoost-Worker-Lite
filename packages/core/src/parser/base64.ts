@@ -2,18 +2,12 @@
  * Base64 解码工具
  */
 
-function safeDecodeURIComponentForBase64(input: string): string {
-  try {
-    return decodeURIComponent(input);
-  } catch {
-    return input;
-  }
-}
+import { safeDecodeURIComponent } from "./protocols/url-decode";
 
 function normalizeBase64(input: string): string {
   // 一些分享链接会对 Base64 字符串做 URL 编码（如 %3D / %2B / %2F），这里先尝试解码。
   // decodeURIComponent 对普通 Base64（不含 %）不会产生影响。
-  let base64 = safeDecodeURIComponentForBase64(input);
+  let base64 = safeDecodeURIComponent(input);
 
   // 去除空白字符
   base64 = base64.replace(/\s/g, "");

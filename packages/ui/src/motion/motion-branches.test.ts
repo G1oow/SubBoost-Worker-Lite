@@ -136,6 +136,20 @@ describe("segmented control branches", () => {
     expect(html).toContain("tall-tab");
   });
 
+  it("passes an option title through so a truncated label stays readable", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(SegmentedControl, {
+        ...base,
+        activeId: "a",
+        options: [{ id: "a", label: "很长的订阅名字", title: "很长的订阅名字" }],
+      })
+    );
+
+    // 标签自带 truncate：名字长时靠调用方的 max-w 收窄，title 补全被省略的部分
+    expect(html).toContain('title="很长的订阅名字"');
+    expect(html).toContain('<span class="truncate">很长的订阅名字</span>');
+  });
+
   it("only the active tab carries the shared-layout pill", () => {
     const html = renderToStaticMarkup(
       React.createElement(SegmentedControl, {

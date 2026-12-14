@@ -13,6 +13,7 @@ import {
   generateRuleProviders,
   PROXY_GROUP_MODULES,
   isSubscriptionInfoNodeName,
+  type ProxyGroupGenerateOptions,
 } from "./proxy-groups";
 import {
   applyDialerProxy,
@@ -34,15 +35,17 @@ import type {
   ProxyChain,
   ProxyGroup,
   ProxyGroupAdvancedConfig,
+  RuleMode,
   TemplateType,
   UserConfig,
 } from "@subboost/core/types/config";
 import type { DialerProxyGroup } from "@subboost/core/types/template-config";
+import { getEnabledCustomProxyGroups } from "@subboost/core/rules/custom-rule-utils";
 import { collectDnsPolicyEntries, configToYaml } from "./yaml";
 import { isMihomoSupportedProxyNode, normalizeMihomoVlessForGeneration } from "../mihomo/proxy-sanitizer";
 import { getValidDialerRelayGroupNames } from "../subscription/dialer-relay-group-names";
 import { activeProxyChains, resolveProxyChains, type ResolvedProxyChain } from "../subscription/chain-nodes";
-import { chooseFallbackPolicyTarget, withBuiltinPolicyTargets } from "./policy-targets";
+import { chooseFallbackPolicyTarget, uniquePolicyTargets, withBuiltinPolicyTargets } from "./policy-targets";
 import { resolveGroupListenerEntries, type GroupListenerTargetResolution } from "./group-listeners";
 
 export interface GenerateOptions {
@@ -210,29 +213,38 @@ export function collectReservedGroupNames(options: {
 }
 
 /**
- * 生成完整的 Clash 配置
+ * 生成流水线的共享上下文。
  *
- * `collect` 用来把生成期才确定的中间结果带出去（当前只有已解析的链）。预览页需要它，
- * 因为它必须与生成看同一批节点——自己用原始快照另解析一遍会在节点被过滤/改名时对不上。
+ * 前置阶段一次算完：配置合并 → 基础 YAML 解析与校验 → 节点规范化/过滤/去重 → 中转组清理。
+ * 之后每个阶段只读它，阶段之间靠返回值串联，不再共享可变的中间量。
  */
-export function generateClashConfig(
-  options: GenerateOptions,
-  collect?: { chains?: ResolvedProxyChain[] }
-): ClashConfig {
+type GenerationContext = {
+  options: GenerateOptions;
+  config: UserConfig;
+  ruleMode: RuleMode;
+  baseConfigRecord: Record<string, unknown>;
+  shouldUseDefaultBaseSections: boolean;
+  resolvedProxyProviders: Record<string, unknown> | undefined;
+  proxyProviderNames: string[];
+  uniqueNodes: ParsedNode[];
+  nodeNameSet: Set<string>;
+  customProxyGroups: CustomProxyGroup[];
+  dialerProxyGroups: DialerProxyGroup[];
+  activeCustomProxyGroups: CustomProxyGroup[];
+  validRelayGroupNames: Set<string>;
+  sanitizedDialerProxyGroups: DialerProxyGroup[];
+};
+
+function prepareGenerationContext(options: GenerateOptions): GenerationContext {
   const {
     nodes,
     proxyProviders,
     template = "standard",
     userConfig = {},
     dialerProxyGroups = [],
-    proxyChains = [],
     customProxyGroups = [],
-    customRuleSets = [],
-    proxyGroupAdvanced = {},
-    builtinRuleEdits,
-    proxyGroupNameOverrides,
   } = options;
-  
+
   // 合并用户配置
   const config: UserConfig = {
     ...buildDefaultUserConfig(template),
@@ -301,24 +313,13 @@ export function generateClashConfig(
     availableGroupNames: Set<string>
   ): DialerProxyGroup[] => {
     const builtinRelays = new Set<string>(["DIRECT"]);
-    const normalizeList = (list: string[]) => {
-      const out: string[] = [];
-      const seen = new Set<string>();
-      for (const raw of list) {
-        const name = typeof raw === "string" ? raw.trim() : "";
-        if (!name) continue;
-        if (seen.has(name)) continue;
-        seen.add(name);
-        out.push(name);
-      }
-      return out;
-    };
 
     return groups.map((g) => {
-      const relayNodes = normalizeList(g.relayNodes).filter(
+      // 同一份「去空去重」逻辑与策略目标共用，避免两处 trim/去重规则漂移
+      const relayNodes = uniquePolicyTargets(g.relayNodes).filter(
         (n) => builtinRelays.has(n) || availableNodeNames.has(n) || availableGroupNames.has(n)
       );
-      const targetNodes = normalizeList(g.targetNodes).filter((n) => availableNodeNames.has(n));
+      const targetNodes = uniquePolicyTargets(g.targetNodes).filter((n) => availableNodeNames.has(n));
 
       // 若中转节点为空，则该组无法工作：同时清空目标节点，避免 dialer-proxy 指向一个不存在的组。
       if (relayNodes.length === 0) {
@@ -330,11 +331,11 @@ export function generateClashConfig(
   };
 
   const nodeNameSet = new Set(uniqueNodes.map((n) => n.name));
-  const activeCustomProxyGroups = customProxyGroups.filter((g) => g && g.enabled !== false);
+  const activeCustomProxyGroups = getEnabledCustomProxyGroups(customProxyGroups);
   const validRelayGroupNames = getValidDialerRelayGroupNames({
     customProxyGroups,
     enabledGroups: config.enabledGroups,
-    proxyGroupNameOverrides,
+    proxyGroupNameOverrides: options.proxyGroupNameOverrides,
   });
   const enabledDialerProxyGroups = dialerProxyGroups.filter((g) => g && g.enabled !== false);
   const sanitizedDialerProxyGroups = enabledDialerProxyGroups.length > 0
@@ -345,12 +346,58 @@ export function generateClashConfig(
       )
     : [];
 
+  return {
+    options,
+    config,
+    ruleMode,
+    baseConfigRecord,
+    shouldUseDefaultBaseSections,
+    resolvedProxyProviders,
+    proxyProviderNames,
+    uniqueNodes,
+    nodeNameSet,
+    customProxyGroups,
+    dialerProxyGroups,
+    activeCustomProxyGroups,
+    validRelayGroupNames,
+    sanitizedDialerProxyGroups,
+  };
+}
+
+/** 节点监听端口生成出来的 listeners 条目 */
+type NodeListener = { name: string; type: string; port: number; proxy: string };
+
+type ChainStage = {
+  chainSpecs: ChainProxyGroupSpec[];
+  /** 写进配置的节点（已应用 dialer-proxy、已摘掉悬空引用） */
+  outputNodes: ParsedNode[];
+  listeners: NodeListener[] | undefined;
+  dialerGroups: ProxyGroup[];
+  chainOutputGroups: ProxyGroup[];
+  generateOpts: ProxyGroupGenerateOptions;
+};
+
+/**
+ * 第二阶段：链式代理 → dialer-proxy → 节点监听端口 → 中转组。
+ *
+ * `collect.chains` 在这里带出去，语义是「被过滤/改名之后」才算出来的链：预览页必须与
+ * 生成看同一批节点，自己用原始快照另解析一遍会在节点被过滤/改名时对不上。
+ */
+function resolveChains(
+  context: GenerationContext,
+  collect?: { chains?: ResolvedProxyChain[] }
+): ChainStage {
+  const { config, proxyProviderNames, uniqueNodes, nodeNameSet } = context;
+  const customProxyGroups = context.customProxyGroups;
+  const dialerProxyGroups = context.dialerProxyGroups;
+  const proxyChains = context.options.proxyChains ?? [];
+
   // === 链式代理（严格两跳）===
   // 组名先占位：出口组/前置组撞上既有分组时这条链跳过，不静默覆盖
   const reservedGroupNames = collectReservedGroupNames({
     customProxyGroups,
     dialerProxyGroups,
-    proxyGroupNameOverrides,
+    proxyGroupNameOverrides: context.options.proxyGroupNameOverrides,
   });
   const resolvedChains = resolveProxyChains({ chains: proxyChains, nodes: uniqueNodes, reservedGroupNames });
   const chainSpecs: ChainProxyGroupSpec[] = activeProxyChains(resolvedChains).map((chain) => ({
@@ -366,7 +413,7 @@ export function generateClashConfig(
   if (collect) collect.chains = resolvedChains;
   const chainDialerGroups = buildChainDialerGroups(chainSpecs);
   // 链优先：同一节点既被旧中转组引用、又被链当作落地时，以链为准
-  const dialerGroupsForNodes = [...chainDialerGroups, ...sanitizedDialerProxyGroups];
+  const dialerGroupsForNodes = [...chainDialerGroups, ...context.sanitizedDialerProxyGroups];
 
   // 应用 dialer-proxy 到目标节点（基于最终输出的唯一节点名）
   const allNodes = dialerGroupsForNodes.length > 0
@@ -377,8 +424,8 @@ export function generateClashConfig(
     "DIRECT",
     ...nodeNameSet,
     ...proxyProviderNames,
-    ...validRelayGroupNames,
-    ...sanitizedDialerProxyGroups.map((g) => g.name.trim()).filter(Boolean),
+    ...context.validRelayGroupNames,
+    ...context.sanitizedDialerProxyGroups.map((g) => g.name.trim()).filter(Boolean),
     ...chainDialerGroups.map((g) => g.name.trim()).filter(Boolean),
     ...chainSpecs.map((spec) => spec.exitGroupName),
   ]);
@@ -390,7 +437,7 @@ export function generateClashConfig(
     if (!ports || typeof ports !== "object") return undefined;
 
     const usedPorts = new Set<number>();
-    const out: Array<{ name: string; type: string; port: number; proxy: string }> = [];
+    const out: NodeListener[] = [];
     let i = 0;
     for (const node of outputNodes) {
       const port = (ports as Record<string, unknown>)[node.name];
@@ -405,7 +452,7 @@ export function generateClashConfig(
 
   // 生成中转代理组
   const dialerGroups = generateDialerProxyGroups(
-    sanitizedDialerProxyGroups,
+    context.sanitizedDialerProxyGroups,
     config.testUrl,
     config.testInterval,
     proxyProviderNames
@@ -428,7 +475,7 @@ export function generateClashConfig(
     .filter((group): group is ProxyGroup => Boolean(group));
 
   // 生成选项
-  const generateOpts = {
+  const generateOpts: ProxyGroupGenerateOptions = {
     nodes: outputNodes,
     proxyProviderNames,
     enabledModules: config.enabledGroups,
@@ -436,8 +483,8 @@ export function generateClashConfig(
     testUrl: config.testUrl,
     testInterval: config.testInterval,
     customProxyGroups,
-    customRuleSets,
-    proxyGroupAdvanced,
+    customRuleSets: context.options.customRuleSets ?? [],
+    proxyGroupAdvanced: context.options.proxyGroupAdvanced ?? {},
     chainGroups: chainSpecs.map((spec) => ({ id: spec.id, name: spec.exitGroupName })),
     chainMemberPlan: {
       exitGroups: chainSpecs.map((spec) => ({
@@ -446,9 +493,26 @@ export function generateClashConfig(
         landingNodes: spec.landingNodes,
       })),
     },
-    builtinRuleEdits,
-    proxyGroupNameOverrides,
+    builtinRuleEdits: context.options.builtinRuleEdits,
+    proxyGroupNameOverrides: context.options.proxyGroupNameOverrides,
   };
+
+  return { chainSpecs, outputNodes, listeners, dialerGroups, chainOutputGroups, generateOpts };
+}
+
+type YamlOverrides = {
+  /** 最终写进配置的基础段（默认段或用户 YAML 补丁） */
+  baseTopLevelPatch: Record<string, unknown>;
+};
+
+/**
+ * 第三阶段：基础 YAML 覆盖。
+ *
+ * 显式传入 YAML 时按用户输入透传（顶层 `nameserver-policy` 下沉到 `dns`），
+ * 未传入时补默认基础段。位置固定在链解析之后、组生成之前，与用户 YAML 解析的报错先后一致。
+ */
+function applyYamlOverrides(context: GenerationContext): YamlOverrides {
+  const { config, ruleMode, baseConfigRecord, shouldUseDefaultBaseSections } = context;
 
   const defaultBaseConfigPatch = buildDefaultBaseConfigPatch({
     mixedPort: config.mixedPort,
@@ -460,135 +524,201 @@ export function generateClashConfig(
     ? defaultBaseConfigPatch
     : normalizeBaseConfigPatch(baseConfigRecord);
 
-  const proxyGroups = (() => {
-    const allGroups = generateProxyGroups(generateOpts);
+  return { baseTopLevelPatch };
+}
 
-    const mergedGroups = (() => {
-      const insertGroups = [...chainOutputGroups, ...dialerGroups];
-      if (insertGroups.length === 0) return allGroups;
+/**
+ * 第四阶段：代理组。
+ *
+ * 内置模块组 → 插入链出口组/前置组与旧中转组（插在「节点选择 / 默认分流」之后）
+ * → 按 `proxyGroupOrder` 稳定重排（未列出的组保持原顺序）。
+ */
+function buildGroups(context: GenerationContext, chains: ChainStage): ProxyGroup[] {
+  const { options, activeCustomProxyGroups } = context;
+  const allGroups = generateProxyGroups(chains.generateOpts);
 
-      // 插在「节点选择 / 默认分流」之后：出口组按链的顺序排在旧中转组之前
-      const moduleNameOf = (id: string) => {
-        const mod = PROXY_GROUP_MODULES.find((m) => m.id === id);
-        return mod ? resolveProxyGroupModuleName(mod, proxyGroupNameOverrides?.[id]) : "";
-      };
-      const selectIndex = allGroups.findIndex((g) => g.name === moduleNameOf("select"));
-      const autoIndex = allGroups.findIndex((g) => g.name === moduleNameOf("auto"));
-      const insertAfter = Math.max(selectIndex, autoIndex);
+  const mergedGroups = (() => {
+    const insertGroups = [...chains.chainOutputGroups, ...chains.dialerGroups];
+    if (insertGroups.length === 0) return allGroups;
 
-      if (insertAfter >= 0) {
-        const before = allGroups.slice(0, insertAfter + 1);
-        const after = allGroups.slice(insertAfter + 1);
-        return [...before, ...insertGroups, ...after];
-      }
-
-      // 如果找不到，就放在最前面
-      return [...insertGroups, ...allGroups];
-    })();
-
-    const orderKeys = Array.isArray(options.proxyGroupOrder)
-      ? options.proxyGroupOrder
-          .filter((k) => typeof k === "string")
-          .map((k) => k.trim())
-          .filter(Boolean)
-      : [];
-
-    if (orderKeys.length === 0) {
-      return mergedGroups;
-    }
-
-    const moduleNameToKey = new Map<string, string>();
-    for (const mod of PROXY_GROUP_MODULES) {
-      const resolvedName = resolveProxyGroupModuleName(mod, proxyGroupNameOverrides?.[mod.id]);
-      moduleNameToKey.set(resolvedName, `module:${mod.id}`);
-    }
-
-    const customNameToKey = new Map<string, string>();
-    for (const g of activeCustomProxyGroups) {
-      const name = typeof g.name === "string" ? g.name.trim() : "";
-      if (!name) continue;
-      customNameToKey.set(name, `custom:${g.id}`);
-    }
-
-    const dialerNameToKey = new Map<string, string>();
-    for (const g of sanitizedDialerProxyGroups) {
-      const name = typeof g.name === "string" ? g.name.trim() : "";
-      if (!name) continue;
-      dialerNameToKey.set(name, `dialer:${g.id}`);
-    }
-
-    const chainNameToKey = new Map<string, string>();
-    for (const spec of chainSpecs) {
-      chainNameToKey.set(spec.exitGroupName, `chain:${spec.id}`);
-      chainNameToKey.set(spec.relayGroupName, `chain:${spec.id}:relay`);
-    }
-
-    const getKeyByName = (name: string) => {
-      return (
-        dialerNameToKey.get(name) ||
-        chainNameToKey.get(name) ||
-        customNameToKey.get(name) ||
-        moduleNameToKey.get(name) ||
-        `name:${name}`
-      );
+    // 插在「节点选择 / 默认分流」之后：出口组按链的顺序排在旧中转组之前
+    const moduleNameOf = (id: string) => {
+      const mod = PROXY_GROUP_MODULES.find((m) => m.id === id);
+      return mod ? resolveProxyGroupModuleName(mod, options.proxyGroupNameOverrides?.[id]) : "";
     };
+    const selectIndex = allGroups.findIndex((g) => g.name === moduleNameOf("select"));
+    const autoIndex = allGroups.findIndex((g) => g.name === moduleNameOf("auto"));
+    const insertAfter = Math.max(selectIndex, autoIndex);
 
-    const byKey = new Map<string, ProxyGroup>();
-    const defaultKeys: string[] = [];
-    for (const g of mergedGroups) {
-      const key = getKeyByName(g.name);
-      defaultKeys.push(key);
-      byKey.set(key, g);
+    if (insertAfter >= 0) {
+      const before = allGroups.slice(0, insertAfter + 1);
+      const after = allGroups.slice(insertAfter + 1);
+      return [...before, ...insertGroups, ...after];
     }
 
-    const nextKeys: string[] = [];
-    const used = new Set<string>();
-    for (const key of orderKeys) {
-      if (used.has(key)) continue;
-      const group = byKey.get(key);
-      if (!group) continue;
-      used.add(key);
-      nextKeys.push(key);
-    }
-    for (const key of defaultKeys) {
-      if (used.has(key)) continue;
-      used.add(key);
-      nextKeys.push(key);
-    }
-
-    return nextKeys.map((key) => byKey.get(key)).filter(Boolean) as ProxyGroup[];
+    // 如果找不到，就放在最前面
+    return [...insertGroups, ...allGroups];
   })();
+
+  const orderKeys = Array.isArray(options.proxyGroupOrder)
+    ? options.proxyGroupOrder
+        .filter((k) => typeof k === "string")
+        .map((k) => k.trim())
+        .filter(Boolean)
+    : [];
+
+  if (orderKeys.length === 0) {
+    return mergedGroups;
+  }
+
+  const moduleNameToKey = new Map<string, string>();
+  for (const mod of PROXY_GROUP_MODULES) {
+    const resolvedName = resolveProxyGroupModuleName(mod, options.proxyGroupNameOverrides?.[mod.id]);
+    moduleNameToKey.set(resolvedName, `module:${mod.id}`);
+  }
+
+  const customNameToKey = new Map<string, string>();
+  for (const g of activeCustomProxyGroups) {
+    const name = typeof g.name === "string" ? g.name.trim() : "";
+    if (!name) continue;
+    customNameToKey.set(name, `custom:${g.id}`);
+  }
+
+  const dialerNameToKey = new Map<string, string>();
+  for (const g of context.sanitizedDialerProxyGroups) {
+    const name = typeof g.name === "string" ? g.name.trim() : "";
+    if (!name) continue;
+    dialerNameToKey.set(name, `dialer:${g.id}`);
+  }
+
+  const chainNameToKey = new Map<string, string>();
+  for (const spec of chains.chainSpecs) {
+    chainNameToKey.set(spec.exitGroupName, `chain:${spec.id}`);
+    chainNameToKey.set(spec.relayGroupName, `chain:${spec.id}:relay`);
+  }
+
+  const getKeyByName = (name: string) => {
+    return (
+      dialerNameToKey.get(name) ||
+      chainNameToKey.get(name) ||
+      customNameToKey.get(name) ||
+      moduleNameToKey.get(name) ||
+      `name:${name}`
+    );
+  };
+
+  const byKey = new Map<string, ProxyGroup>();
+  const defaultKeys: string[] = [];
+  for (const g of mergedGroups) {
+    const key = getKeyByName(g.name);
+    defaultKeys.push(key);
+    byKey.set(key, g);
+  }
+
+  const nextKeys: string[] = [];
+  const used = new Set<string>();
+  for (const key of orderKeys) {
+    if (used.has(key)) continue;
+    const group = byKey.get(key);
+    if (!group) continue;
+    used.add(key);
+    nextKeys.push(key);
+  }
+  for (const key of defaultKeys) {
+    if (used.has(key)) continue;
+    used.add(key);
+    nextKeys.push(key);
+  }
+
+  return nextKeys.map((key) => byKey.get(key)).filter(Boolean) as ProxyGroup[];
+}
+
+type RuleStage = {
+  /** 第二道闸之后的最终节点 */
+  finalOutputNodes: ParsedNode[];
+  ruleProviders: ReturnType<typeof generateRuleProviders>;
+  rules: string[];
+};
+
+/**
+ * 第五阶段：规则。
+ *
+ * 先以最终真正写进配置的 proxies / proxy-groups 名字为准，再过一遍悬空 dialer-proxy，
+ * 然后定可用策略目标与兜底出口，最后生成 rule-providers 与 rules。
+ */
+function buildRules(context: GenerationContext, chains: ChainStage, groups: ProxyGroup[]): RuleStage {
+  const { config, ruleMode, proxyProviderNames } = context;
+  const generateOpts = chains.generateOpts;
 
   // 第二道闸：分组到这里才定型（可能被过滤、重名覆盖、按 proxyGroupOrder 重排），
   // 以最终真正写进配置的 proxies / proxy-groups 名字为准再校一次，确保不会把
   // mihomo 会拒绝的悬空 dialer-proxy 写进 YAML。
   const finalOutputNodes = stripDanglingDialerProxy(
-    outputNodes,
+    chains.outputNodes,
     withBuiltinPolicyTargets([
-      ...outputNodes.map((node) => node.name),
-      ...proxyGroups.map((group) => group.name),
+      ...chains.outputNodes.map((node) => node.name),
+      ...groups.map((group) => group.name),
       ...proxyProviderNames,
     ])
   );
 
   const availablePolicyTargets = withBuiltinPolicyTargets([
-    ...proxyGroups.map((group) => group.name),
+    ...groups.map((group) => group.name),
     ...finalOutputNodes.filter((node) => !isSubscriptionInfoNodeName(node.name)).map((node) => node.name),
   ]);
   // 兜底出口与 MATCH 保持一致：「默认分流」，其次才是第一个分组 / 第一个节点 / DIRECT
   const selectModule = PROXY_GROUP_MODULES.find((module) => module.id === "select");
   const selectGroupName = selectModule
-    ? resolveProxyGroupModuleName(selectModule, proxyGroupNameOverrides?.select)
+    ? resolveProxyGroupModuleName(selectModule, context.options.proxyGroupNameOverrides?.select)
     : "";
   const fallbackPolicyTarget = chooseFallbackPolicyTarget(
     [
       selectGroupName,
-      proxyGroups[0]?.name,
+      groups[0]?.name,
       finalOutputNodes.find((node) => !isSubscriptionInfoNodeName(node.name))?.name,
       "DIRECT",
     ],
     availablePolicyTargets
   );
+
+  return {
+    finalOutputNodes,
+    // 规则提供者（包含自定义分流组的规则）：只在 Clash 专用模式输出
+    ruleProviders: {
+      ...generateRuleProviders({ ...generateOpts, ruleMode }),
+    },
+    // 规则（包含自定义分流组的规则）
+    rules: generateRules({
+      ...generateOpts,
+      customRules: config.customRules,
+      manualDomains: config.manualDomains,
+      manualProcessRules: config.manualProcessRules,
+      steamViaProxy: config.steamViaProxy,
+      steamDownloadViaProxy: config.steamDownloadViaProxy,
+      ruleOrder: config.ruleOrder,
+      ruleMode,
+      availablePolicyTargets,
+      fallbackPolicyTarget,
+    }),
+  };
+}
+
+/**
+ * 第六阶段：按最终名称落盘。
+ *
+ * 分组监听的目标按稳定 ID（module/custom/dialer）解析成**改名后**的组名，因此必须在组与
+ * 规则都定型之后跑；listeners 与 proxy-providers 也在这里与基础段合并。
+ */
+function applyRenames(
+  context: GenerationContext,
+  chains: ChainStage,
+  yaml: YamlOverrides,
+  groups: ProxyGroup[],
+  rules: RuleStage
+): ClashConfig {
+  const { options, customProxyGroups, dialerProxyGroups, resolvedProxyProviders } = context;
+  const baseTopLevelPatch = yaml.baseTopLevelPatch;
+
   const resolvedListeners = (() => {
     const baseListeners = baseTopLevelPatch.listeners;
     if (baseListeners !== undefined && !Array.isArray(baseListeners)) {
@@ -601,7 +731,7 @@ export function generateClashConfig(
       const bindings = Array.isArray(options.groupListeners) ? options.groupListeners : [];
       if (bindings.length === 0) return [];
 
-      const finalGroupNames = new Set(proxyGroups.map((g) => g.name));
+      const finalGroupNames = new Set(groups.map((g) => g.name));
       const resolveTarget = (binding: GroupListenerBinding): GroupListenerTargetResolution => {
         const target = binding?.target;
         if (!target || typeof target !== "object" || typeof target.id !== "string") {
@@ -610,7 +740,7 @@ export function generateClashConfig(
         if (target.kind === "module") {
           const mod = PROXY_GROUP_MODULES.find((m) => m.id === target.id);
           if (!mod) return { exists: false, active: false };
-          const name = resolveProxyGroupModuleName(mod, proxyGroupNameOverrides?.[mod.id]);
+          const name = resolveProxyGroupModuleName(mod, options.proxyGroupNameOverrides?.[mod.id]);
           return { exists: true, active: finalGroupNames.has(name), name };
         }
         if (target.kind === "custom") {
@@ -645,17 +775,17 @@ export function generateClashConfig(
         bindings,
         resolveTarget,
         effectiveMixedPort,
-        nodeListenerPorts: listeners ? listeners.map((l) => l.port) : [],
+        nodeListenerPorts: chains.listeners ? chains.listeners.map((l) => l.port) : [],
         baseListenerPorts: collectPorts(baseListenerArray),
         usedNames: new Set([
-          ...(listeners ? listeners.map((l) => l.name) : []),
+          ...(chains.listeners ? chains.listeners.map((l) => l.name) : []),
           ...collectNames(baseListenerArray),
         ]),
       });
     })();
 
     const generatedListeners = [
-      ...(listeners ?? []),
+      ...(chains.listeners ?? []),
       ...groupListenerEntries,
     ];
 
@@ -678,37 +808,44 @@ export function generateClashConfig(
     ...baseTopLevelPatch,
 
     ...(resolvedListeners !== undefined ? { listeners: resolvedListeners } : {}),
-    
+
     // 代理节点
-    proxies: finalOutputNodes,
+    proxies: rules.finalOutputNodes,
 
     ...(mergedProxyProviders !== undefined ? { "proxy-providers": mergedProxyProviders } : {}),
-    
+
     // 代理组（按顺序：节点选择→默认分流→中转组→广告→服务→直连→非中国→漏网之鱼）
-    "proxy-groups": proxyGroups,
-    
-    // 规则提供者（包含自定义分流组的规则）
+    "proxy-groups": groups,
+
     // 规则提供者（包含自定义分流组的规则）：只在 Clash 专用模式输出
-    "rule-providers": {
-      ...generateRuleProviders({ ...generateOpts, ruleMode }),
-    },
-    
+    "rule-providers": rules.ruleProviders,
+
     // 规则（包含自定义分流组的规则）
-    rules: generateRules({
-      ...generateOpts,
-      customRules: config.customRules,
-      manualDomains: config.manualDomains,
-      manualProcessRules: config.manualProcessRules,
-      steamViaProxy: config.steamViaProxy,
-      steamDownloadViaProxy: config.steamDownloadViaProxy,
-      ruleOrder: config.ruleOrder,
-      ruleMode,
-      availablePolicyTargets,
-      fallbackPolicyTarget,
-    }),
+    rules: rules.rules,
   };
 
   return clashConfig as unknown as ClashConfig;
+}
+
+/**
+ * 生成完整的 Clash 配置。
+ *
+ * 只负责把六个阶段按顺序串起来（顺序敏感，别在这里"顺手优化"）：
+ * 前置准备 → 链解析 → 基础 YAML 补丁 → 代理组 → 规则 → 按最终名称落盘。
+ *
+ * `collect` 用来把生成期才确定的中间结果带出去（当前只有已解析的链）。预览页需要它，
+ * 因为它必须与生成看同一批节点——自己用原始快照另解析一遍会在节点被过滤/改名时对不上。
+ */
+export function generateClashConfig(
+  options: GenerateOptions,
+  collect?: { chains?: ResolvedProxyChain[] }
+): ClashConfig {
+  const context = prepareGenerationContext(options);
+  const chains = resolveChains(context, collect);
+  const yamlOverrides = applyYamlOverrides(context);
+  const groups = buildGroups(context, chains);
+  const rules = buildRules(context, chains, groups);
+  return applyRenames(context, chains, yamlOverrides, groups, rules);
 }
 
 /**

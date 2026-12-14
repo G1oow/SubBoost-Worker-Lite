@@ -1,0 +1,45 @@
+# 依赖巡检：`docs/review-todo.md` 的 P3-7 承诺「改一处能被 CI 发现」，
+# 这份配置就是那条承诺的落地——没有它，`npm audit` 只会在下次有人推代码时才发现问题。
+#
+# 分两条生态链，不要合并：动作升级与依赖升级的评审关注点不同，
+# 混在一个 PR 里容易让「升了个 action」把依赖大版本变更一起夹带进去。
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "03:00"
+      timezone: Asia/Shanghai
+    open-pull-requests-limit: 5
+    # 补丁与次版本聚合成一个 PR，大版本各自单独开：
+    # 本仓库的 workspace 链接（file:../packages/*）对 peer 版本很敏感，
+    # 大版本混在一个 PR 里出问题无法单独回滚。
+    groups:
+      patch-and-minor:
+        applies-to: version-updates
+        update-types:
+          - patch
+          - minor
+    ignore:
+      # 运行时只保证 Workers 运行时提供的 Web API，Node 类型只用于脚本与测试；
+      # 主版本跳跃不带来收益，等 engines 一起升级时手动处理
+      - dependency-name: "@types/node"
+        update-types:
+          - version-update:semver-major
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "03:00"
+      timezone: Asia/Shanghai
+    open-pull-requests-limit: 3
+    groups:
+      actions:
+        applies-to: version-updates
+        update-types:
+          - patch
+          - minor

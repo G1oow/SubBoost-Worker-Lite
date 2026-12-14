@@ -1,12 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   IP_COUNTRY_CODES,
   IP_COUNTRY_RUN_COUNT,
-  IP_COUNTRY_RUNS,
+  IP_COUNTRY_RUNS_GZIP,
 } from "./ip-country-data";
 import {
+  createGzipIpCountryLookup,
   createIpCountryLookup,
+  decodeGzipIpCountryTable,
   decodeIpCountryTable,
+  ensureIpCountryReady,
   lookupIpCountry,
   parseIpv4ToNumber,
   type IpCountryTable,
@@ -163,11 +166,12 @@ describe("内置 IP 库", () => {
     expect(new Set(codes).size).toBe(codes.length);
   });
 
-  it("段表严格升序，段数与生成文件记录一致", () => {
-    const { starts, countryIndexes } = decodeIpCountryTable({
-      codes: IP_COUNTRY_CODES,
-      runs: IP_COUNTRY_RUNS,
-    });
+  it("段表严格升序，段数与生成文件记录一致", async () => {
+    // 内置数据是 gzip 的，解码要异步走一次；这正是 Worker 冷启动要做的那一步
+    const { starts, countryIndexes } = await decodeGzipIpCountryTable(
+      IP_COUNTRY_RUNS_GZIP,
+      IP_COUNTRY_CODES
+    );
     expect(starts.length).toBe(IP_COUNTRY_RUN_COUNT);
     expect(countryIndexes.length).toBe(starts.length);
     for (let index = 1; index < starts.length; index += 1) {
@@ -175,7 +179,9 @@ describe("内置 IP 库", () => {
     }
   });
 
-  it("保留地址与域名查不到国家", () => {
+  it("保留地址与域名查不到国家", async () => {
+    // 表没解开时所有查询都返回空串，先 await 一次才是有效断言
+    await ensureIpCountryReady();
     expect(lookupIpCountry("10.0.0.1")).toBe("");
     expect(lookupIpCountry("127.0.0.1")).toBe("");
     expect(lookupIpCountry("192.0.2.1")).toBe("");
@@ -183,6 +189,13 @@ describe("内置 IP 库", () => {
     expect(lookupIpCountry("203.0.113.1")).toBe("");
     expect(lookupIpCountry("example.org")).toBe("");
     expect(lookupIpCountry("")).toBe("");
+  });
+
+  it("解开后能查到公网地址，且只认两位码", async () => {
+    await ensureIpCountryReady();
+    // 1.1.1.1 是 Cloudflare 的公共解析地址，用来验证「真的查到了」；
+    // 具体是哪个国家由上游戏数据决定，这里只断言形状，避免上游更新时误红。
+    expect(lookupIpCountry("1.1.1.1")).toMatch(/^[A-Z]{2}$/);
   });
 
   it("每个码位都有中文地区名，{region} 不会因为缺表而空掉", () => {
@@ -195,5 +208,26 @@ describe("内置 IP 库", () => {
     expect(zhCountryName("ZZ")).toBe("");
     expect(zhCountryName("z")).toBe("");
     expect(zhCountryName("jp")).toBe("日本");
+  });
+});
+
+describe("gzip 数据的失败退化", () => {
+  it("坏字面量：解码抛错，但查表函数退化为空串而不是把异常抛给调用方", async () => {
+    // base64("not-gzip")：能过 base64 这一层，但不是 gzip 数据
+    const broken = "bm90LWd6aXA=";
+    await expect(decodeGzipIpCountryTable(broken, "HK")).rejects.toThrow();
+    const lookup = await createGzipIpCountryLookup(broken, "HK");
+    expect(lookup("10.0.0.1")).toBe("");
+    expect(lookup("1.1.1.1")).toBe("");
+  });
+
+  it("运行时没有 DecompressionStream 时同样退化，不抛", async () => {
+    vi.stubGlobal("DecompressionStream", undefined);
+    try {
+      const lookup = await createGzipIpCountryLookup(IP_COUNTRY_RUNS_GZIP, IP_COUNTRY_CODES);
+      expect(lookup("1.1.1.1")).toBe("");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

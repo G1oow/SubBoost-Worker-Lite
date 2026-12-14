@@ -16,7 +16,12 @@ export type ParseErrorCategory =
   | "unsupported-format"
   | "unknown";
 
-function mergeUniqueErrors(...parts: string[][]): string[] {
+/**
+ * 合并多组错误：去掉非字符串、空串，按首次出现顺序去重。
+ *
+ * 预处理（base64/ssd/HTML 探测）与解析结果归一化共用这一份，报错顺序必须一致。
+ */
+export function mergeUniqueErrors(...parts: string[][]): string[] {
   return Array.from(
     new Set(
       parts

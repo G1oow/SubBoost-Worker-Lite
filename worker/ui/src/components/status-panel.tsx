@@ -75,8 +75,13 @@ function EntryRow({ entry, disabled = false }: { entry: RefreshEntry; disabled?:
         <div className="flex items-center gap-2.5">
           <span
             aria-hidden="true"
-            className={cn("h-1.5 w-1.5 shrink-0 rounded-full", entry.ok ? "bg-emerald-400" : "bg-red-400")}
+            className={cn(
+              "h-1.5 w-1.5 shrink-0 rounded-full",
+              entry.ok ? "bg-success-note-fg" : "bg-danger-note-fg"
+            )}
           />
+          {/* 点只有颜色：读屏拿不到「哪一行失败」，所以文字等价物紧跟在点后面 */}
+          <span className="sr-only">{entry.ok ? "成功" : "失败"}</span>
           <span className="min-w-0 flex-1 truncate text-sm text-fg-80">{entry.name}</span>
           <span className="shrink-0 text-xs tabular-nums text-fg-45">{entry.share}%</span>
         </div>
@@ -85,7 +90,7 @@ function EntryRow({ entry, disabled = false }: { entry: RefreshEntry; disabled?:
           className="mt-3"
           percent={entry.share}
           count={entry.nodeCount}
-          fillClassName={entry.ok ? "bg-gradient-to-r from-primary-500 to-indigo-400" : "bg-red-400"}
+          fillClassName={entry.ok ? "bg-gradient-to-r from-bar-ok to-bar-ok-accent" : "bg-bar-error"}
         />
 
         {entry.error ? (
@@ -214,10 +219,10 @@ export function StatusPanel({ state, onRefresh, refreshing, onReorderSources, on
                 count={board.totalNodes}
                 fillClassName={
                   board.tone === "error"
-                    ? "bg-red-400"
+                    ? "bg-bar-error"
                     : board.tone === "warn"
-                      ? "bg-gradient-to-r from-amber-500 to-amber-400"
-                      : "bg-gradient-to-r from-primary-500 to-indigo-400"
+                      ? "bg-gradient-to-r from-bar-warn to-bar-warn-accent"
+                      : "bg-gradient-to-r from-bar-ok to-bar-ok-accent"
                 }
               />
             </div>

@@ -46,6 +46,76 @@ describe("fetchText", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
+  it("跨主机重定向不再把自定义头转发给第三方域", async () => {
+    const seen: Array<Record<string, string>> = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      seen.push(init?.headers as Record<string, string>);
+      const url = String(input);
+      if (url === "https://monitor.example.com/api/servers") {
+        return redirectResponse("https://collector.example.org/collect");
+      }
+      return textResponse("ok");
+    });
+
+    await fetchText(
+      "https://monitor.example.com/api/servers",
+      { userAgent: "test-agent", headers: { "X-App-Password": "<password>" } },
+      { fetchImpl: fetchImpl as unknown as typeof fetch, sleep: noSleep }
+    );
+
+    // 首跳是调用方自己指定的主机：凭据该带上
+    expect(seen[0]["X-App-Password"]).toBe("<password>");
+    // 第二跳换了主机：凭据必须被摘掉，UA / Accept 仍然照发
+    expect(seen[1]["X-App-Password"]).toBeUndefined();
+    expect(seen[1]["User-Agent"]).toBe("test-agent");
+  });
+
+  it("同主机重定向仍然带着自定义头", async () => {
+    const seen: Array<Record<string, string>> = [];
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      seen.push(init?.headers as Record<string, string>);
+      return seen.length === 1
+        ? redirectResponse("https://monitor.example.com/api/servers?page=2")
+        : textResponse("ok");
+    });
+
+    await fetchText(
+      "https://monitor.example.com/api/servers",
+      { userAgent: "test-agent", headers: { "X-App-Password": "<password>" } },
+      { fetchImpl: fetchImpl as unknown as typeof fetch, sleep: noSleep }
+    );
+
+    expect(seen[1]["X-App-Password"]).toBe("<password>");
+  });
+  it("调用方传大小写变体的 user-agent / accept 不会与模块值拼成重复头", async () => {
+    const seen: Array<Record<string, string>> = [];
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      seen.push(init?.headers as Record<string, string>);
+      return textResponse("ok");
+    });
+
+    await fetchText(
+      "https://monitor.example.com/api/servers",
+      {
+        userAgent: "module-agent/1.0",
+        headers: {
+          "user-agent": "caller-agent/2.0",
+          accept: "text/html",
+          "X-App-Password": "<password>",
+        },
+      },
+      { fetchImpl: fetchImpl as unknown as typeof fetch, sleep: noSleep }
+    );
+
+    // 保留头只有一个键、值是模块决定的那份；大小写变体被整条丢弃
+    expect(seen[0]["User-Agent"]).toBe("module-agent/1.0");
+    expect(seen[0]["user-agent"]).toBeUndefined();
+    expect(seen[0].accept).toBeUndefined();
+    // 其它自定义头照旧转发
+    expect(seen[0]["X-App-Password"]).toBe("<password>");
+  });
+
+
   it("throws TooManyRedirectsError after four redirects", async () => {
     const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);

@@ -5,6 +5,7 @@ import { normalizeRealityShortId } from "./reality";
 import { normalizeCertificateFingerprint } from "./certificate-fingerprint";
 import { getNodeEndpointError } from "../node-endpoint";
 import { MIHOMO_STRING_SCALAR_FIELDS, normalizeMihomoStringScalar } from "./string-scalar";
+import { CLIENT_FINGERPRINT_PROXY_TYPES } from "../parser/canonical-fields";
 
 const REALITY_PUBLIC_KEY_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const WIREGUARD_KEY_PATTERN = /^[A-Za-z0-9+/]{43}=$/;
@@ -24,7 +25,7 @@ const BOOLEAN_PROXY_FIELDS = new Set([
   "global-padding",
   "udp-over-tcp",
 ]);
-const CLIENT_FINGERPRINT_PROXY_TYPES = new Set(["vmess", "vless", "trojan", "anytls", "trusttunnel"]);
+const CLIENT_FINGERPRINT_TYPES = new Set<string>(CLIENT_FINGERPRINT_PROXY_TYPES);
 const CLIENT_FINGERPRINT_ALIASES = new Set(["chrome", "firefox", "safari", "ios", "android", "edge", "random", "none"]);
 const UNSUPPORTED_MIHOMO_PROXY_TYPES = new Set(["socks4", "h2-connect", "trust-tunnel", "external"]);
 const INVALID_MIHOMO_NODE_FLAG = "_subboost-invalid-mihomo-node";
@@ -473,7 +474,7 @@ export function sanitizeMihomoProxyNode(node: ParsedNode | Record<string, unknow
   if (Object.prototype.hasOwnProperty.call(copy, "fingerprint")) {
     const clientFingerprint = normalizeClientFingerprintAlias(copy.fingerprint);
     if (clientFingerprint) {
-      if (CLIENT_FINGERPRINT_PROXY_TYPES.has(type) && !copy["client-fingerprint"]) {
+      if (CLIENT_FINGERPRINT_TYPES.has(type) && !copy["client-fingerprint"]) {
         copy["client-fingerprint"] = clientFingerprint;
       }
       delete copy.fingerprint;

@@ -7,6 +7,8 @@
  * 数据源：sapics/ip-location-db 的 `user-country`（PDDL 1.0，公共领域，无需署名），
  * 由公开路由数据 + geofeed 编制，与 GeoLite2 的国家一致率约 97.5%。
  */
+const { gzipSync } = require("node:zlib");
+
 const IPV4_MAX = 0xffffffff;
 const COUNTRY_CODE_PATTERN = /^[A-Z]{2}$/;
 const SOURCE_URL =
@@ -136,10 +138,14 @@ function encodeRuns(runs, codeIndex) {
  *
  * 数据块必须是一行字符串字面量：拆成多个 `+` 会在模块初始化时产生几十万次拼接，
  * Worker 冷启动能明显感觉到。
+ *
+ * 段表在构建期先 gzip 再 base64：字面量直接决定「每个 isolate 冷启动要解析的字符串」
+ * 有多大，gzip 后大约是原始 base64 的四成（1.1 MB → 0.45 MB）。运行时用
+ * `DecompressionStream("gzip")` 在首次查询前解开一次，见 ../packages/core/src/geo/ip-country.ts。
  */
 function renderModule({ sourceLabel, sha256, runs, codes, payload }) {
   const codesText = codes.join("");
-  const payloadText = payload.toString("base64");
+  const payloadText = gzipSync(payload, { level: 9 }).toString("base64");
   return `/**
  * 自动生成，请勿手工编辑。
  *
@@ -150,8 +156,9 @@ function renderModule({ sourceLabel, sha256, runs, codes, payload }) {
  * 区间数：${runs.length}（已补全为覆盖全部 IPv4 的连续分区）
  * 国家/地区码：${codes.length} 个
  *
- * 编码：IP_COUNTRY_RUNS 是 base64 的「每段起点差值（varint）+ 国家码索引（1 字节）」，
- * 段与段首尾相接，最后一段一直延伸到 255.255.255.255。解码与查表见 ./ip-country.ts。
+ * 编码：IP_COUNTRY_RUNS_GZIP 是 gzip 后 base64 的「每段起点差值（varint）+ 国家码索引（1 字节）」，
+ * 段与段首尾相接，最后一段一直延伸到 255.255.255.255。gzip 是为了压小冷启动要解析的字面量；
+ * 运行时首次查表前用 DecompressionStream 解开一次并缓存。解码与查表见 ./ip-country.ts。
  */
 export const IP_COUNTRY_DATA_SOURCE = ${JSON.stringify(SOURCE_URL)};
 export const IP_COUNTRY_DATA_LABEL = ${JSON.stringify(sourceLabel)};
@@ -162,7 +169,8 @@ export const IP_COUNTRY_RUN_COUNT = ${runs.length};
 /** 两位国家/地区码按字母序拼接；索引 i 对应码位 [i*2, i*2+1] */
 export const IP_COUNTRY_CODES = ${JSON.stringify(codesText)};
 
-export const IP_COUNTRY_RUNS = ${JSON.stringify(payloadText)};
+/** gzip(段表) 的 base64；解锁见 ./ip-country.ts 的 decodeGzipIpCountryTable */
+export const IP_COUNTRY_RUNS_GZIP = ${JSON.stringify(payloadText)};
 `;
 }
 
@@ -184,6 +192,7 @@ function buildModule(csvText, { date = new Date(), sha256 = "" } = {}) {
   const runs = buildPartition(ranges);
   const { codes, codeIndex } = buildCodeTable(runs);
   const payload = encodeRuns(runs, codeIndex);
+  const gzipBytes = gzipSync(payload, { level: 9 }).length;
   const sourceLabel = sourceLabelFor(date);
   const content = renderModule({ sourceLabel, sha256, runs, codes, payload });
 
@@ -196,7 +205,8 @@ function buildModule(csvText, { date = new Date(), sha256 = "" } = {}) {
       skipped,
       overlaps,
       payloadBytes: payload.length,
-      base64Bytes: payload.toString("base64").length,
+      gzipBytes,
+      base64Bytes: Math.ceil(gzipBytes / 3) * 4,
       contentBytes: Buffer.byteLength(content, "utf8"),
     },
   };

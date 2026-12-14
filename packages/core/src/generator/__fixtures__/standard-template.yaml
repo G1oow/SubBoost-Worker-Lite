@@ -1,0 +1,81 @@
+mixed-port: 7897
+allow-lan: true
+mode: rule
+log-level: info
+unified-delay: true
+tcp-concurrent: true
+profile:
+  store-selected: true
+  store-fake-ip: false
+sniffer:
+  enable: true
+  parse-pure-ip: true
+  sniff:
+    TLS:
+      ports: [443, 8443]
+    HTTP:
+      ports: [80, 8080-8880]
+      override-destination: true
+    QUIC:
+      ports: [443, 8443]
+
+proxies:
+  - {name: "香港节点", type: ss, server: hk1.example.com, port: 8388, cipher: aes-128-gcm, password: secret, udp: true}
+  - {name: "香港节点 (2)", type: ss, server: hk2.example.com, port: 8388, cipher: aes-128-gcm, password: secret, udp: true}
+  - {name: "日本节点", type: ss, server: jp.example.com, port: 8388, cipher: aes-128-gcm, password: secret, udp: true}
+
+proxy-groups:
+  - name: 节点选择
+    type: select
+    proxies: [香港节点, "香港节点 (2)", 日本节点]
+  - name: 默认分流
+    type: select
+    proxies: [节点选择, DIRECT]
+  - name: 国内直连
+    type: select
+    proxies: [DIRECT]
+  - name: 广告拦截
+    type: select
+    proxies: [REJECT]
+  - name: "Steam 代理"
+    type: select
+    proxies: [节点选择, 默认分流, DIRECT]
+
+rule-providers:
+
+rules:
+  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,::1/128,DIRECT,no-resolve
+  - DOMAIN,steamcdn-a.akamaihd.net,DIRECT
+  - DOMAIN,steampipe.akamaized.net,DIRECT
+  - DOMAIN,steampipe-kr.akamaized.net,DIRECT
+  - DOMAIN,steampipe-partner.akamaized.net,DIRECT
+  - DOMAIN-SUFFIX,steam.cdn.on.net,DIRECT
+  - DOMAIN-SUFFIX,steam.apac.qtlglb.com,DIRECT
+  - DOMAIN-SUFFIX,steam.eca.qtlglb.com,DIRECT
+  - DOMAIN-SUFFIX,steam.naeu.qtlglb.com,DIRECT
+  - DOMAIN-SUFFIX,steam.ru.qtlglb.com,DIRECT
+  - DOMAIN-SUFFIX,steam.cdn.webra.ru,DIRECT
+  - DOMAIN-SUFFIX,steam.cdn.orcon.net.nz,DIRECT
+  - DOMAIN-SUFFIX,steam.cdn.slingshot.co.nz,DIRECT
+  - DOMAIN-SUFFIX,client-update.queniuqe.com,DIRECT
+  - DOMAIN-SUFFIX,dl.steam.clngaa.com,DIRECT
+  - DOMAIN-SUFFIX,st.dl.bscstorage.net,DIRECT
+  - DOMAIN-SUFFIX,st.dl.eccdnx.com,DIRECT
+  - DOMAIN-SUFFIX,st.dl.pinyuncloud.com,DIRECT
+  - DOMAIN-SUFFIX,steampowered.com.8686c.com,DIRECT
+  - DOMAIN-SUFFIX,steamstatic.com.8686c.com,DIRECT
+  - DOMAIN,lv.queniujq.cn,DIRECT
+  - DOMAIN,xz.pphimalayanrt.com,DIRECT
+  - DOMAIN-SUFFIX,steam-chat.com,Steam 代理
+  - DOMAIN-SUFFIX,steamcommunity.com,Steam 代理
+  - DOMAIN-SUFFIX,steamcontent.com,Steam 代理
+  - DOMAIN-SUFFIX,steamgames.com,Steam 代理
+  - DOMAIN-SUFFIX,steampowered.com,Steam 代理
+  - DOMAIN-SUFFIX,steamserver.net,Steam 代理
+  - DOMAIN-SUFFIX,steamstatic.com,Steam 代理
+  - DOMAIN-SUFFIX,steamusercontent.com,Steam 代理
+  - DOMAIN-SUFFIX,valve.net,Steam 代理
+  - DOMAIN-SUFFIX,valvesoftware.com,Steam 代理
+  - DOMAIN-SUFFIX,s.team,Steam 代理
+  - MATCH,默认分流

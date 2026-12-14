@@ -411,44 +411,39 @@ function normalizeVmessTransport(rawNet: string): { transport: VMessNode["networ
   return { transport: normalized as VMessNode["network"], isHttpUpgrade: false };
 }
 
-function buildNodeFromConfig(config: VMessConfig): VMessNode {
-  const configRecord = config as unknown as Record<string, unknown>;
-  const name = config.ps || "VMess 节点";
-  const server = config.add;
-  const port = parseInt(String(config.port), 10);
-  const uuid = config.id;
-  const alterId = parseInt(String(config.aid || 0), 10);
-  const cipher = config.scy || config.encryption || "auto";
-  const rawNetworkInput = pickString(config.net || "tcp") || "tcp";
-  const { transport: transportRaw, isHttpUpgrade } = normalizeVmessTransport(rawNetworkInput);
-  const tls = config.tls === "tls";
-  const sni = config.sni || (config.host ? config.host.split(",")[0].trim() : "") || "";
-  const isDomainFronting = Boolean(tls && sni && sni !== server);
+/**
+ * 传输层相关字段的一次性解析结果。
+ *
+ * `host`/`path` 在不同传输层含义不同（WS 的 Host 头、H2 的 authority、HTTP 伪装的
+ * Host+Path、gRPC 的 serviceName 兜底），统一在这里解析好，各传输层自己取用。
+ */
+interface VmessTransportHints {
+  /** 最终传输层（net=tcp + type=http 已折叠成 http） */
+  transport: VMessNode["network"];
+  /** net=httpupgrade：WS 上要额外标记 v2ray-http-upgrade */
+  isHttpUpgrade: boolean;
+  httpHosts: string[] | undefined;
+  httpPaths: string[];
+  httpHeaders: Record<string, string[]> | undefined;
+  httpMethod: string;
+  edge: string;
+  userAgent: string | undefined;
+  grpcServiceName: string;
+  grpcMode: string;
+  grpcAuthority: string;
+}
 
-  if (!server || !port || !uuid) {
-    throw new Error("VMess 配置缺少必要字段");
-  }
-
-  if (isNaN(port) || port <= 0 || port > 65535) {
-    throw new Error("无效的端口号");
-  }
-
-  const node: VMessNode = {
-    name,
-    type: "vmess",
-    server,
-    port,
-    uuid,
-    alterId,
-    cipher,
-    udp: true,
-    tls,
-  };
-
-  if (sni) {
-    node.servername = sni;
-  }
-
+/**
+ * 包编码/填充、指纹、ALPN、证书校验与 ECH 这些与传输层无关的附加字段。
+ *
+ * ECH 需要 TLS 才有意义，`ech` 字段存在但未开 TLS 时按配置错误抛出。
+ */
+function applyVmessExtraFields(
+  node: VMessNode,
+  config: VMessConfig,
+  configRecord: Record<string, unknown>,
+  tls: boolean
+): void {
   const packetEncoding =
     pickString(configRecord["packet-encoding"]) ||
     pickString(configRecord.packetEncoding);
@@ -496,94 +491,180 @@ function buildNodeFromConfig(config: VMessConfig): VMessNode {
     const echValue = pickString(configRecord.ech);
     node["ech-opts"] = buildMihomoEchOptsFromShareValue(echValue);
   }
+}
+
+function resolveVmessTransportHints(
+  config: VMessConfig,
+  transport: VMessNode["network"],
+  isHttpUpgrade: boolean,
+  httpHosts: string[] | undefined
+): VmessTransportHints {
+  const configRecord = configRecordOf(config);
+  return {
+    transport,
+    isHttpUpgrade,
+    httpHosts,
+    httpPaths: splitList(config.path) ?? ["/"],
+    httpHeaders: parseHeaderRecord(configRecord.headers ?? config.headers),
+    httpMethod: normalizeHttpMethod(configRecord.method ?? config.method),
+    edge: (config.edge ?? "").trim(),
+    userAgent: hasDingTalkHost(httpHosts) ? DINGTALK_USER_AGENT : undefined,
+    grpcServiceName: pickString(config.serviceName) || config.path || "",
+    grpcMode: pickString(config.mode),
+    grpcAuthority: pickString(config.authority),
+  };
+}
+
+function configRecordOf(config: VMessConfig): Record<string, unknown> {
+  return config as unknown as Record<string, unknown>;
+}
+
+/**
+ * ws: `path` 可带 `?ed=N`，转成 mihomo 的 early-data 头。
+ *
+ * `isHttpUpgrade` 必须单独参与「要不要产出 ws-opts」：分享串常写成
+ * `vmess://uuid@host:443?type=httpupgrade&security=tls`，没有 path/host/ed，
+ * 只看另外三个条件会把 `v2ray-http-upgrade` 两个标记静默丢掉，
+ * mihomo 于是按普通 WS 握手（vless 走的是同一条约定，见 `vless.ts`）。
+ */
+function applyVmessWsTransport(node: VMessNode, config: VMessConfig, hints: VmessTransportHints): void {
+  node.network = "ws";
+  const { path: wsPath, earlyData } = splitWsPathEarlyData(config.path || "/");
+  const wsHost = splitList(config.host)?.[0];
+  const wsHeaders =
+    wsHost || hints.userAgent || hints.edge
+      ? {
+          ...(wsHost ? { Host: wsHost } : {}),
+          ...(hints.edge ? { Edge: hints.edge } : {}),
+          ...(hints.userAgent ? { "User-Agent": hints.userAgent } : {}),
+        }
+      : undefined;
+
+  if (wsPath !== "/" || wsHeaders || earlyData !== undefined || hints.isHttpUpgrade) {
+    node["ws-opts"] = {
+      path: wsPath,
+      headers: wsHeaders,
+      ...(earlyData !== undefined
+        ? {
+            "early-data-header-name": "Sec-WebSocket-Protocol",
+            "max-early-data": earlyData,
+          }
+        : {}),
+      ...(hints.isHttpUpgrade ? { "v2ray-http-upgrade": true, "v2ray-http-upgrade-fast-open": true } : {}),
+    } as VMessNode["ws-opts"] & Record<string, unknown>;
+  }
+}
+
+function applyVmessH2Transport(node: VMessNode, config: VMessConfig): void {
+  node.network = "h2";
+  node["h2-opts"] = {
+    host: splitList(config.host),
+    path: config.path || "/",
+  };
+}
+
+/** grpc: `_grpcType` / `_grpcAuthority` 是 mihomo 的扩展字段，原样透传 */
+function applyVmessGrpcTransport(node: VMessNode, hints: VmessTransportHints): void {
+  node.network = "grpc";
+  node["grpc-opts"] = {
+    "grpc-service-name": hints.grpcServiceName,
+    ...(hints.grpcMode ? { _grpcType: hints.grpcMode } : {}),
+    ...(hints.grpcAuthority ? { _grpcAuthority: hints.grpcAuthority } : {}),
+  } as VMessNode["grpc-opts"] & Record<string, unknown>;
+}
+
+/** 分享串自带的 headers 优先，缺哪项补哪项，一个都没有就不输出 headers */
+function buildVmessHttpHeaders(hints: VmessTransportHints): Record<string, string[]> | undefined {
+  const out: Record<string, string[]> = hints.httpHeaders ? { ...hints.httpHeaders } : {};
+
+  if (hints.httpHosts && !("Host" in out)) out.Host = hints.httpHosts;
+  if (hints.edge && !("Edge" in out)) out.Edge = [hints.edge];
+  if (hints.userAgent && !("User-Agent" in out)) out["User-Agent"] = [hints.userAgent];
+
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function applyVmessHttpTransport(node: VMessNode, hints: VmessTransportHints): void {
+  node.network = "http";
+  const mergedHeaders = buildVmessHttpHeaders(hints);
+  node["http-opts"] = {
+    method: hints.httpMethod,
+    path: hints.httpPaths,
+    ...(mergedHeaders ? { headers: mergedHeaders } : {}),
+  };
+}
+
+/** 传输层字段落地：只处理 mihomo 有专门 opts 的类型，其余按 tcp 输出 */
+function applyVmessTransport(node: VMessNode, config: VMessConfig, hints: VmessTransportHints): void {
+  switch (hints.transport) {
+    case "ws":
+      applyVmessWsTransport(node, config, hints);
+      return;
+    case "h2":
+      applyVmessH2Transport(node, config);
+      return;
+    case "grpc":
+      applyVmessGrpcTransport(node, hints);
+      return;
+    case "http":
+      applyVmessHttpTransport(node, hints);
+      return;
+    case "tcp":
+    default:
+      node.network = "tcp";
+  }
+}
+
+function buildNodeFromConfig(config: VMessConfig): VMessNode {
+  const configRecord = configRecordOf(config);
+  const name = config.ps || "VMess 节点";
+  const server = config.add;
+  const port = parseInt(String(config.port), 10);
+  const uuid = config.id;
+  const alterId = parseInt(String(config.aid || 0), 10);
+  const cipher = config.scy || config.encryption || "auto";
+  const rawNetworkInput = pickString(config.net || "tcp") || "tcp";
+  const { transport: transportRaw, isHttpUpgrade } = normalizeVmessTransport(rawNetworkInput);
+  const tls = config.tls === "tls";
+  const sni = config.sni || (config.host ? config.host.split(",")[0].trim() : "") || "";
+  const isDomainFronting = Boolean(tls && sni && sni !== server);
+
+  if (!server || !port || !uuid) {
+    throw new Error("VMess 配置缺少必要字段");
+  }
+
+  if (isNaN(port) || port <= 0 || port > 65535) {
+    throw new Error("无效的端口号");
+  }
+
+  const node: VMessNode = {
+    name,
+    type: "vmess",
+    server,
+    port,
+    uuid,
+    alterId,
+    cipher,
+    udp: true,
+    tls,
+  };
+
+  if (sni) {
+    node.servername = sni;
+  }
+
+  applyVmessExtraFields(node, config, configRecord, tls);
 
   // VMess TCP + http 伪装：vmess json 常见为 net=tcp + type=http。
   // 在 Clash/Mihomo 中对应 network=http + http-opts。
   const httpHosts = splitList(config.host) ?? (isDomainFronting ? [sni] : undefined);
-  const httpPaths = splitList(config.path) ?? ["/"];
   const isHttpObfs = transportRaw === "tcp" && config.type === "http";
-  const ua = hasDingTalkHost(httpHosts) ? DINGTALK_USER_AGENT : undefined;
-  const edge = (config.edge ?? "").trim();
-  const httpMethod = normalizeHttpMethod(configRecord.method ?? config.method);
-  const httpHeadersFromConfig = parseHeaderRecord(configRecord.headers ?? config.headers);
-  const grpcServiceName = pickString(configRecord.serviceName) || config.path || "";
-  const grpcMode = pickString(configRecord.mode ?? config.mode);
-  const grpcAuthority = pickString(configRecord.authority ?? config.authority);
-
   const transport = (isHttpObfs ? "http" : transportRaw) as VMessNode["network"];
-
-  switch (transport) {
-    case "ws": {
-      node.network = "ws";
-      const { path: wsPath, earlyData } = splitWsPathEarlyData(config.path || "/");
-      const wsHost = splitList(config.host)?.[0];
-      const wsHeaders =
-        wsHost || ua || edge
-          ? {
-              ...(wsHost ? { Host: wsHost } : {}),
-              ...(edge ? { Edge: edge } : {}),
-              ...(ua ? { "User-Agent": ua } : {}),
-            }
-          : undefined;
-
-      if (wsPath !== "/" || wsHeaders || earlyData !== undefined) {
-        node["ws-opts"] = {
-          path: wsPath,
-          headers: wsHeaders,
-          ...(earlyData !== undefined
-            ? {
-                "early-data-header-name": "Sec-WebSocket-Protocol",
-                "max-early-data": earlyData,
-              }
-            : {}),
-          ...(isHttpUpgrade ? { "v2ray-http-upgrade": true, "v2ray-http-upgrade-fast-open": true } : {}),
-        } as VMessNode["ws-opts"] & Record<string, unknown>;
-      }
-      break;
-    }
-
-    case "h2":
-      node.network = "h2";
-      node["h2-opts"] = {
-        host: splitList(config.host),
-        path: config.path || "/",
-      };
-      break;
-
-    case "grpc":
-      node.network = "grpc";
-      node["grpc-opts"] = {
-        "grpc-service-name": grpcServiceName,
-        ...(grpcMode ? { _grpcType: grpcMode } : {}),
-        ...(grpcAuthority ? { _grpcAuthority: grpcAuthority } : {}),
-      } as VMessNode["grpc-opts"] & Record<string, unknown>;
-      break;
-
-    case "http": {
-      node.network = "http";
-      const mergedHeaders = (() => {
-        const base = httpHeadersFromConfig ? { ...httpHeadersFromConfig } : undefined;
-        const out = base ?? {};
-
-        if (httpHosts && !("Host" in out)) out.Host = httpHosts;
-        if (edge && !("Edge" in out)) out.Edge = [edge];
-        if (ua && !("User-Agent" in out)) out["User-Agent"] = [ua];
-
-        return Object.keys(out).length > 0 ? out : undefined;
-      })();
-      node["http-opts"] = {
-        method: httpMethod,
-        path: httpPaths,
-        ...(mergedHeaders ? { headers: mergedHeaders } : {}),
-      };
-      break;
-    }
-
-    case "tcp":
-    default:
-      node.network = "tcp";
-      break;
-  }
+  applyVmessTransport(
+    node,
+    config,
+    resolveVmessTransportHints(config, transport, isHttpUpgrade, httpHosts)
+  );
 
   return node;
 }

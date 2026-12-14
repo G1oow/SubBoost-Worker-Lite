@@ -1,6 +1,10 @@
-import type { BuiltinRuleEdits, CustomRule, CustomRuleSet, ProxyGroupRuleTarget, RuleMode } from "@subboost/core/types/config";
+import type { BuiltinRuleEdits, CustomRule, CustomRuleSet, RuleMode } from "@subboost/core/types/config";
 import type { CustomProxyGroup } from "@subboost/core/types/config";
-import { getCustomRuleOrderKey } from "@subboost/core/rules/custom-rule-utils";
+import {
+  customTargetIsDisabled,
+  getCustomRuleOrderKey,
+  getEnabledCustomProxyGroups,
+} from "@subboost/core/rules/custom-rule-utils";
 import { resolveProxyGroupModuleName } from "@subboost/core/proxy-group-name";
 import { resolveProxyGroupTargetName, type ChainGroupRef } from "@subboost/core/proxy-group-targets";
 import {
@@ -107,26 +111,6 @@ function buildModuleNameMap(overrides?: Record<string, string>): Record<string, 
   return Object.fromEntries(
     PROXY_GROUP_MODULES.map((module) => [module.id, resolveModuleNameFromModule(module, overrides)])
   );
-}
-
-function getEnabledCustomProxyGroups(customProxyGroups: CustomProxyGroup[]): CustomProxyGroup[] {
-  return customProxyGroups.filter((group) => group && group.enabled !== false);
-}
-
-function customTargetIsDisabled(
-  target: ProxyGroupRuleTarget,
-  customProxyGroups: CustomProxyGroup[]
-): boolean {
-  const disabled = customProxyGroups.filter((group) => group && group.enabled === false);
-  if (disabled.length === 0) return false;
-  if (typeof target === "object" && target?.kind === "custom") {
-    return disabled.some((group) => group.id === target.id);
-  }
-  if (typeof target === "string") {
-    const name = target.trim();
-    return Boolean(name) && disabled.some((group) => group.name.trim() === name);
-  }
-  return false;
 }
 
 const PRESET_MODULE_RULE_ORDER_KEYS = BUILTIN_RULE_ORDER.map((key) => `module:${key}`);

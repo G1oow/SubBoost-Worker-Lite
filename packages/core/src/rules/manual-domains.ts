@@ -9,6 +9,7 @@
  * 与脚本一致：先归一化成裸域名，再按「更具体的域名在前」排序，同一 (类型, 域名) 只保留
  * 最后出现的一条（拦截 > 代理 > 直连）。归一化不了的条目直接丢弃，不留「永不命中」的死规则。
  */
+import { looksLikeIpv4 } from "../ipv4";
 
 export type ManualDomainGroup = "direct" | "proxy" | "reject";
 
@@ -20,7 +21,6 @@ export interface ManualDomains {
 
 export const EMPTY_MANUAL_DOMAINS: ManualDomains = { direct: [], proxy: [], reject: [] };
 
-const IPV4_PATTERN = /^(?:\d{1,3}\.){3}\d{1,3}$/;
 const HOSTNAME_PATTERN = /^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/;
 
 /**
@@ -108,10 +108,11 @@ export function buildManualDomainRuleTexts(
         continue;
       }
       // IP 简写按单地址 CIDR 处理，避免生成 DOMAIN-SUFFIX,x.x.x.x
-      const rule = IPV4_PATTERN.test(host)
+      const isIpLiteral = looksLikeIpv4(host);
+      const rule = isIpLiteral
         ? `IP-CIDR,${host}/32,${target},no-resolve`
         : `DOMAIN-SUFFIX,${host},${target}`;
-      collected.push({ rule, type: IPV4_PATTERN.test(host) ? "IP-CIDR" : "DOMAIN-SUFFIX", host });
+      collected.push({ rule, type: isIpLiteral ? "IP-CIDR" : "DOMAIN-SUFFIX", host });
     }
   }
 

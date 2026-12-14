@@ -101,7 +101,7 @@ describe("节点排序画布", () => {
     await screen.findByText("香港 01");
     expect(load).toHaveBeenCalledTimes(1);
     expect(load.mock.calls[0][0]).toBe("sub-1");
-    expect(screen.getByRole("radio", { name: "订阅一" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("tab", { name: "订阅一" }).getAttribute("aria-selected")).toBe("true");
     expect(screen.getByText("日本 01")).toBeTruthy();
     expect(screen.getByText("已加载 2 个节点")).toBeTruthy();
 
@@ -124,26 +124,38 @@ describe("节点排序画布", () => {
     renderSection({ load });
 
     await screen.findByText("香港 01");
-    fireEvent.click(screen.getByRole("radio", { name: "订阅二" }));
+    fireEvent.click(screen.getByRole("tab", { name: "订阅二" }));
 
     await screen.findByText("美国 01");
     expect(screen.queryByText("香港 01")).toBeNull();
-    expect(screen.getByRole("radio", { name: "订阅二" }).getAttribute("aria-checked")).toBe("true");
-    expect(screen.getByRole("radio", { name: "订阅一" }).getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByRole("tab", { name: "订阅二" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("tab", { name: "订阅一" }).getAttribute("aria-selected")).toBe("false");
     expect(window.localStorage.getItem(SELECTION_STORAGE_KEY)).toBe("sub-2");
     expect(load).toHaveBeenCalledWith("sub-2", undefined);
   });
 
-  it("方向键也能在订阅之间切换选择", async () => {
+  it("方向键也能在订阅之间切换选择，且只有选中项是可 Tab 落点", async () => {
     const load = vi.fn(async (id: string) =>
       id === "sub-1" ? response(id, SUB_ONE_NODES) : response(id, SUB_TWO_NODES)
     );
     renderSection({ load });
 
     await screen.findByText("香港 01");
-    fireEvent.keyDown(screen.getByRole("radiogroup", { name: "选择订阅" }), { key: "ArrowRight" });
+    // 订阅选择是分段控件：整组只有一个 Tab 落点，其余项靠方向键进入（roving tabIndex）
+    const tablist = screen.getByRole("tablist", { name: "选择订阅" });
+    expect(within(tablist).getAllByRole("tab").map((tab) => tab.getAttribute("tabindex"))).toEqual([
+      "0",
+      "-1",
+    ]);
+
+    fireEvent.keyDown(tablist, { key: "ArrowRight" });
     await screen.findByText("美国 01");
     expect(screen.queryByText("香港 01")).toBeNull();
+    expect(screen.getByRole("tab", { name: "订阅二" }).getAttribute("aria-selected")).toBe("true");
+    expect(within(tablist).getAllByRole("tab").map((tab) => tab.getAttribute("tabindex"))).toEqual([
+      "-1",
+      "0",
+    ]);
   });
 
   it("按地区排序把顺序写进 config.nodeOrder，未加载条目按原相对位置保留", async () => {

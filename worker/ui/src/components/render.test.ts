@@ -20,7 +20,7 @@ import { TokenGate } from "./token-gate";
 import type { AppState, DashboardStats, SourceNodesResponse } from "../lib/types";
 
 const STATE: AppState = {
-  app: { name: "SubBoost Lite", version: "1.13.7" },
+  app: { name: "SubBoost Lite", version: "1.13.16" },
   sources: [
     {
       id: "s1",
@@ -93,7 +93,7 @@ describe("admin UI rendering", () => {
       )
     );
     expect(html).toContain("SubBoost Lite");
-    expect(html).toContain("v1.13.7");
+    expect(html).toContain("v1.13.16");
     expect(html).toContain("content");
   });
 
@@ -154,6 +154,9 @@ describe("admin UI rendering", () => {
     );
     expect(html).toContain("部分失败");
     expect(html).toContain("上游返回 502");
+    // 点只是颜色编码：每行必须有文字等价物，读屏才知道哪一行失败（P2-F）
+    expect(html).toContain('<span class="sr-only">失败</span>');
+    expect(html).toContain('<span class="sr-only">成功</span>');
     expect(html).toContain("手动节点");
     // 条形宽度必须与显示的百分比同源，不能用组内归一（否则 40% 会画满）
     expect(html).not.toContain("width:80%");

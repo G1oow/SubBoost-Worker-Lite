@@ -42,8 +42,17 @@ import type {
   SubscriptionSourceMode,
 } from "../lib/types";
 import { EMPTY_SUBSCRIPTION_NODE_NAME } from "@subboost/core/subscription/empty-subscription-node";
-import { SubscriptionAgeDialog } from "./subscription-age-dialog";
-import { SubscriptionShareDialog } from "./subscription-share-dialog";
+
+/**
+ * 分享 / age 弹窗只有点开时才需要，`qrcode.react` 又只被分享弹窗引用，
+ * 所以这里用动态 import 把它们从首屏 chunk 里摘出去（打开时一次网络往返，之后命中缓存）。
+ */
+const SubscriptionShareDialog = React.lazy(() =>
+  import("./subscription-share-dialog").then((module) => ({ default: module.SubscriptionShareDialog }))
+);
+const SubscriptionAgeDialog = React.lazy(() =>
+  import("./subscription-age-dialog").then((module) => ({ default: module.SubscriptionAgeDialog }))
+);
 
 export type SubscriptionUpdatePatch = {
   name?: string;
@@ -197,6 +206,20 @@ export function SubscriptionsPanel({
   const [copiedId, setCopiedId] = React.useState<string | null>(null);
   const [sharingId, setSharingId] = React.useState<string | null>(null);
   const [ageId, setAgeId] = React.useState<string | null>(null);
+  /**
+   * 懒加载弹窗「首次打开后常驻」的闩：关掉时跟着卸载会掐掉 Radix 的退场动画，
+   * 也让关闭后的焦点归位没有机会执行，所以只增不减。
+   */
+  const [shareMounted, setShareMounted] = React.useState(false);
+  const [ageMounted, setAgeMounted] = React.useState(false);
+  const openShare = (id: string) => {
+    setShareMounted(true);
+    setSharingId(id);
+  };
+  const openAge = (id: string) => {
+    setAgeMounted(true);
+    setAgeId(id);
+  };
   const [shortBusyId, setShortBusyId] = React.useState<string | null>(null);
   const [shortCopiedId, setShortCopiedId] = React.useState<string | null>(null);
   const [reordering, setReordering] = React.useState(false);
@@ -550,12 +573,19 @@ export function SubscriptionsPanel({
         </Button>
       </CardHeader>
       <CardContent>
-        {state.sources.length === 0 ? (
-          <EmptyState className="animate-fade-in-up" icon={<Icon icon={Link2} size="xl" />}>
-            请先添加源，再创建订阅链接。
-          </EmptyState>
-        ) : state.subscriptions.length === 0 ? (
-          <EmptyState>还没有订阅，点击「创建订阅」生成一条链接。</EmptyState>
+        {/*
+         * 订阅优先于「先添加源」空态：源被全部删除时后端仍保留订阅（指定源的空绑定，
+         * 链接照常输出「当前订阅暂无绑定源」提示节点），这类订阅必须能看见、能改名、能删掉，
+         * 否则删完源就等于把链接管理入口一起藏了起来。
+         */}
+        {state.subscriptions.length === 0 ? (
+          state.sources.length === 0 ? (
+            <EmptyState className="animate-fade-in-up" icon={<Icon icon={Link2} size="xl" />}>
+              请先添加源，再创建订阅链接。
+            </EmptyState>
+          ) : (
+            <EmptyState>还没有订阅，点击「创建订阅」生成一条链接。</EmptyState>
+          )
         ) : (
           /*
            * 与「源管理」保持一致：每条订阅是一张独立卡片，而不是表格行。
@@ -635,14 +665,14 @@ export function SubscriptionsPanel({
                     <IconButton
                       label={`${subscription.name} 的 age 加密订阅`}
                       variant="ghost"
-                      onClick={() => setAgeId(subscription.id)}
+                      onClick={() => openAge(subscription.id)}
                     >
                       <Icon icon={KeyRound} />
                     </IconButton>
                     <IconButton
                       label={`分享 ${subscription.name} 二维码`}
                       variant="ghost"
-                      onClick={() => setSharingId(subscription.id)}
+                      onClick={() => openShare(subscription.id)}
                     >
                       <Icon icon={QrCode} />
                     </IconButton>
@@ -693,27 +723,34 @@ export function SubscriptionsPanel({
         )}
       </CardContent>
 
-      <SubscriptionShareDialog
-        subscription={sharing}
-        onClose={() => setSharingId(null)}
-        onCreateShortLink={
-          onCreateShortLink && sharing ? () => onCreateShortLink(sharing.id) : undefined
-        }
-        onRevokeShortLink={
-          onRevokeShortLink && sharing ? () => onRevokeShortLink(sharing.id) : undefined
-        }
-        onRotateShortLink={
-          onRotateShortLink && sharing ? () => onRotateShortLink(sharing.id) : undefined
-        }
-        age={state.capabilities?.age}
-      />
+      {shareMounted ? (
+        <React.Suspense fallback={null}>
+          <SubscriptionShareDialog
+            subscription={sharing}
+            onClose={() => setSharingId(null)}
+            onCreateShortLink={
+              onCreateShortLink && sharing ? () => onCreateShortLink(sharing.id) : undefined
+            }
+            onRevokeShortLink={
+              onRevokeShortLink && sharing ? () => onRevokeShortLink(sharing.id) : undefined
+            }
+            onRotateShortLink={
+              onRotateShortLink && sharing ? () => onRotateShortLink(sharing.id) : undefined
+            }
+            age={state.capabilities?.age}
+          />
+        </React.Suspense>
+      ) : null}
 
-
-      <SubscriptionAgeDialog
-        subscription={ageTarget}
-        onClose={() => setAgeId(null)}
-        age={state.capabilities?.age}
-      />
+      {ageMounted ? (
+        <React.Suspense fallback={null}>
+          <SubscriptionAgeDialog
+            subscription={ageTarget}
+            onClose={() => setAgeId(null)}
+            age={state.capabilities?.age}
+          />
+        </React.Suspense>
+      ) : null}
 
       <Dialog open={open} onOpenChange={setOpen}>
           <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-xl" aria-describedby={undefined}>

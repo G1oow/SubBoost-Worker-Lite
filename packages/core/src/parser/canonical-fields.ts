@@ -9,7 +9,13 @@ interface AliasRule {
   aliases: readonly FieldPath[];
 }
 
-const CLIENT_FINGERPRINT_TYPES = ["vmess", "vless", "trojan", "anytls", "trusttunnel"] as const;
+/**
+ * 支持 `client-fingerprint` 的协议白名单。
+ *
+ * 规范化（`fingerprint` 别名归一）与生成期清洗（mihomo 不认其它协议的该字段）共用这一份，
+ * 否则两处漂移会让某个协议在解析阶段拿到、又被生成阶段丢掉。
+ */
+export const CLIENT_FINGERPRINT_PROXY_TYPES = ["vmess", "vless", "trojan", "anytls", "trusttunnel"] as const;
 const PACKET_ENCODING_TYPES = ["vmess", "vless"] as const;
 const GRPC_SERVICE_NAME_TYPES = ["vmess", "vless", "trojan"] as const;
 
@@ -42,7 +48,7 @@ export const PROTOCOL_FIELD_ALIAS_RULES: readonly AliasRule[] = [
     ],
   },
   {
-    types: CLIENT_FINGERPRINT_TYPES,
+    types: CLIENT_FINGERPRINT_PROXY_TYPES,
     canonical: ["client-fingerprint"],
     aliases: [["fp"], ["fingerprint"], ["clientFingerprint"]],
   },

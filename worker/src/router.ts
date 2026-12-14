@@ -43,6 +43,7 @@ import {
 } from "./pipeline";
 import { buildDashboardStats } from "./dashboard";
 import { collectNodeSummaries, countRenamedNodes, resolveNodeNames, sanitizeNodeRenames } from "./node-renames";
+import { ensureIpCountryReady } from "@subboost/core/geo/ip-country";
 import { monitorServerIdOf, nodeOrderEntry } from "@subboost/core/subscription/node-order";
 import { monitorNameCore } from "@subboost/core/subscription/info-node-name";
 import { validateNodeNameTemplate } from "@subboost/core/node-name-template";
@@ -401,12 +402,30 @@ function requireObjectBody(body: unknown): Record<string, unknown> {
  * 字段缺省时不校验：老客户端与脚本不受影响。但只要传了就必须是非空字符串，
  * 否则客户端 bug 会被当成「没传」静默忽略，冲突又变回静默覆盖。
  */
-function readBaseUpdatedAt(body: Record<string, unknown>): string | undefined {
-  if (body.baseUpdatedAt === undefined) return undefined;
-  if (typeof body.baseUpdatedAt !== "string" || body.baseUpdatedAt.length === 0) {
+/**
+ * 乐观并发用的基线时间戳（客户端读到的版本）。
+ *
+ * 字段缺省时不校验：老客户端与脚本不受影响。但只要传了就必须是非空字符串，
+ * 否则客户端 bug 会被当成「没传」静默忽略，冲突又变回静默覆盖。
+ *
+ * 没有 JSON body 的写接口（rotate / 短链 / DELETE）从查询串取同名参数；
+ * 两处同时给了就必须一致，避免一个请求带着两个互相矛盾的版本。
+ */
+function parseBaseUpdatedAt(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || value.length === 0) {
     throw new ApiError(400, "VALIDATION_ERROR", "baseUpdatedAt 必须是字符串");
   }
-  return body.baseUpdatedAt;
+  return value;
+}
+
+function readBaseUpdatedAt(body: Record<string, unknown>, url?: URL): string | undefined {
+  const fromBody = parseBaseUpdatedAt(body.baseUpdatedAt);
+  const fromQuery = parseBaseUpdatedAt(url?.searchParams.get("baseUpdatedAt") ?? undefined);
+  if (fromBody !== undefined && fromQuery !== undefined && fromBody !== fromQuery) {
+    throw new ApiError(400, "VALIDATION_ERROR", "baseUpdatedAt 不能同时给出两个不同的值");
+  }
+  return fromBody ?? fromQuery;
 }
 
 function rateLimitedResponse(retryAfterSeconds: number): Response {
@@ -588,7 +607,8 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
   if (path === "/api/sources" && method === "PUT") {
     const body = await readJsonBody(request, BODY_LIMITS.sources);
     const inputs = await validateSources(body);
-    const baseUpdatedAt = readBaseUpdatedAt(requireObjectBody(body));
+    // 与其它写接口一致：body 与查询串两种写法都认，给了就必须一致（见 readBaseUpdatedAt）
+    const baseUpdatedAt = readBaseUpdatedAt(requireObjectBody(body), url);
     const sources = await store.saveSources(inputs, { baseUpdatedAt });
     // 保存源会把订阅里指向已删除源的绑定一并剔掉（见 store.saveSources），
     // 这里把剔除后的订阅一起回给管理端：否则卡片与「修改订阅」弹窗仍拿着旧的
@@ -641,6 +661,7 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
     if (!text.trim()) {
       return json({ nodes: [], totalParsed: 0, totalFailed: 0, errors: [] });
     }
+    await ensureIpCountryReady();
     let parsed;
     try {
       parsed = parseSubscription(text);
@@ -731,6 +752,7 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
     const snapshots = await store.getSnapshots(monitorSources.map((source) => source.id));
 
     const nodes: Array<{ sourceId: string; sourceName: string; name: string; serverId?: string }> = [];
+    await ensureIpCountryReady();
     const storedSelected = stored.monitorNodeIds ?? [];
     // 旧白名单按完整展示名存储，流量刷新或改名后会失配：回显时归一化为服务器 id，
     // 用户在弹窗里保存一次就完成迁移。
@@ -794,6 +816,7 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
       }
     }
 
+    await ensureIpCountryReady();
     return json({
       source: {
         id: source.id,
@@ -884,13 +907,16 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
       throw new ApiError(400, "VALIDATION_ERROR", `最多允许 ${MAX_SUBSCRIPTIONS} 条订阅`);
     }
 
-    const { dto, token } = await store.createSubscription({
-      name,
-      sourceIds,
-      sourceMode,
-      chainIds,
-      monitorNodeIds,
-    });
+    const { dto, token } = await store.createSubscription(
+      {
+        name,
+        sourceIds,
+        sourceMode,
+        chainIds,
+        monitorNodeIds,
+      },
+      { baseUpdatedAt: readBaseUpdatedAt(body, url) }
+    );
     // 用本次创建的 token 组装链接，避免多订阅时误取列表首项
     return json({ subscription: { ...dto, link: `${url.origin}/sub/${token}` } }, 201);
   }
@@ -899,7 +925,8 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
   if (rotateMatch && method === "POST") {
     const subscription = await store.rotateSubscriptionToken(
       decodeURIComponent(rotateMatch[1]),
-      url.origin
+      url.origin,
+      { baseUpdatedAt: readBaseUpdatedAt({}, url) }
     );
     if (!subscription) throw new ApiError(404, "NOT_FOUND", "订阅不存在");
     return json({ subscription });
@@ -910,7 +937,8 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
   if (shortRotateMatch && method === "POST") {
     const subscription = await store.rotateShortLink(
       decodeURIComponent(shortRotateMatch[1]),
-      url.origin
+      url.origin,
+      { baseUpdatedAt: readBaseUpdatedAt({}, url) }
     );
     if (!subscription) throw new ApiError(404, "NOT_FOUND", "订阅不存在");
     return json({ subscription });
@@ -920,10 +948,11 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
   const shortLinkMatch = /^\/api\/subscriptions\/([^/]+)\/short-link$/.exec(path);
   if (shortLinkMatch && (method === "POST" || method === "DELETE")) {
     const id = decodeURIComponent(shortLinkMatch[1]);
+    const baseUpdatedAt = readBaseUpdatedAt({}, url);
     const subscription =
       method === "POST"
-        ? await store.createShortLink(id, url.origin)
-        : await store.revokeShortLink(id, url.origin);
+        ? await store.createShortLink(id, url.origin, { baseUpdatedAt })
+        : await store.revokeShortLink(id, url.origin, { baseUpdatedAt });
     if (!subscription) throw new ApiError(404, "NOT_FOUND", "订阅不存在");
     return json({ subscription });
   }
@@ -934,7 +963,7 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
   if (subscriptionIdMatch && method === "PATCH") {
     const id = decodeURIComponent(subscriptionIdMatch[1]);
     const body = requireObjectBody(await readJsonBody(request, BODY_LIMITS.small));
-    const baseUpdatedAt = readBaseUpdatedAt(body);
+    const baseUpdatedAt = readBaseUpdatedAt(body, url);
     const patch: {
       name?: string;
       sourceIds?: string[];
@@ -990,7 +1019,9 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
   }
 
   if (subscriptionIdMatch && method === "DELETE") {
-    const deleted = await store.deleteSubscription(decodeURIComponent(subscriptionIdMatch[1]));
+    const deleted = await store.deleteSubscription(decodeURIComponent(subscriptionIdMatch[1]), {
+      baseUpdatedAt: readBaseUpdatedAt({}, url),
+    });
     if (!deleted) throw new ApiError(404, "NOT_FOUND", "订阅不存在");
     return withSecurityHeaders(new Response(null, { status: 204 }));
   }

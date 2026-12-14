@@ -1,0 +1,145 @@
+mixed-port: 7890
+allow-lan: true
+global-client-fingerprint: chrome
+unified-delay: true
+dns:
+  enable: true
+  ipv6: false
+  nameserver: ["https://dns.example.com/dns-query", 1.1.1.1]
+  nameserver-policy:
+    "+.example.com": "https://dns.example.com/dns-query"
+    "geosite:cn": 223.5.5.5
+proxy-providers:
+  remote:
+    type: http
+    url: "https://example.com/provider.yaml"
+    path: ./remote.yaml
+
+listeners:
+  - {name: "mixed0", type: mixed, port: 12001, proxy: 香港节点}
+  - {name: "mixed1", type: mixed, port: 12002, proxy: "🤖 演示 Trojan"}
+  - {name: "group-mixed-0", type: mixed, listen: 127.0.0.1, port: 7891, proxy: "🚀 自动选择", udp: true}
+  - {name: "group-mixed-1", type: mixed, listen: 0.0.0.0, port: 7892, proxy: 流媒体, udp: true}
+  - {name: "group-mixed-2", type: mixed, listen: 127.0.0.1, port: 7893, proxy: 旧中转组, udp: true}
+
+proxies:
+  - {name: "日本中转", type: ss, server: relay.example.com, port: 8388, cipher: aes-128-gcm, password: secret, udp: true}
+  - {name: "美国落地-1", type: ss, server: us1.example.com, port: 8388, cipher: aes-128-gcm, password: secret, udp: true, dialer-proxy: "🇺🇸 美国链 · 前置"}
+  - {name: "美国落地-2", type: ss, server: us2.example.com, port: 8388, cipher: aes-128-gcm, password: secret, udp: true, dialer-proxy: "🇺🇸 美国链 · 前置"}
+  - {name: "香港节点", type: ss, server: hk.example.com, port: 8388, cipher: aes-128-gcm, password: secret, udp: true, dialer-proxy: 旧中转组}
+  - {name: "🤖 演示 Trojan", type: trojan, server: trojan.example.com, port: 443, password: secret, tls: true, client-fingerprint: chrome, udp: true}
+
+proxy-groups:
+  - name: "🚦 节点选择"
+    type: select
+    proxies: ["🚀 自动选择", DIRECT]
+    use: [remote]
+  - name: "🇺🇸 美国链"
+    type: select
+    proxies: [美国落地-1, 美国落地-2]
+  - name: 流媒体
+    type: url-test
+    proxies: [香港节点]
+    use: [remote]
+    url: "https://probe.example.com/stream"
+    interval: 300
+    lazy: false
+  - name: 旧中转组
+    type: select
+    proxies: [日本中转]
+    use: [remote]
+  - name: "🚀 自动选择"
+    type: select
+    proxies: ["🇺🇸 美国链", 香港节点]
+    use: [remote]
+  - name: "🇺🇸 美国链 · 前置"
+    type: url-test
+    proxies: [日本中转]
+    use: [remote]
+    url: "https://probe.example.com/chain"
+    interval: 300
+    lazy: true
+  - name: "🇨🇳 国内直连"
+    type: select
+    proxies: [DIRECT]
+    use: [remote]
+  - name: 广告拦截
+    type: select
+    proxies: [REJECT]
+    use: [remote]
+  - name: "Steam 代理"
+    type: select
+    proxies: ["🚀 自动选择", "🚦 节点选择", DIRECT]
+    use: [remote]
+  - name: 备用出口
+    type: select
+    proxies: [DIRECT, REJECT, 日本中转, "🇺🇸 美国链", 香港节点, "🤖 演示 Trojan"]
+    use: [remote]
+
+rule-providers:
+  广告集合_rules: {type: http, behavior: domain, url: "https://cdn.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Clash/AdvertisingLite/AdvertisingLite_Domain_For_Clash.txt", path: ./ruleset/广告集合_rules.list, interval: 86400}
+  ruleset-1: {type: http, behavior: domain, url: "https://rules.example.com/stream.mrs", path: ./ruleset/ruleset-1.mrs, interval: 86400, format: mrs}
+
+rules:
+  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,::1/128,DIRECT,no-resolve
+  - PROCESS-NAME,steam.exe,Steam 代理
+  - PROCESS-NAME,steamwebhelper.exe,Steam 代理
+  - PROCESS-NAME,steamservice.exe,Steam 代理
+  - DOMAIN,steamcdn-a.akamaihd.net,DIRECT
+  - DOMAIN,steampipe.akamaized.net,DIRECT
+  - DOMAIN,steampipe-kr.akamaized.net,DIRECT
+  - DOMAIN,steampipe-partner.akamaized.net,DIRECT
+  - DOMAIN-SUFFIX,steam.cdn.on.net,DIRECT
+  - DOMAIN-SUFFIX,steam.apac.qtlglb.com,DIRECT
+  - DOMAIN-SUFFIX,steam.eca.qtlglb.com,DIRECT
+  - DOMAIN-SUFFIX,steam.naeu.qtlglb.com,DIRECT
+  - DOMAIN-SUFFIX,steam.ru.qtlglb.com,DIRECT
+  - DOMAIN-SUFFIX,steam.cdn.webra.ru,DIRECT
+  - DOMAIN-SUFFIX,steam.cdn.orcon.net.nz,DIRECT
+  - DOMAIN-SUFFIX,steam.cdn.slingshot.co.nz,DIRECT
+  - DOMAIN-SUFFIX,client-update.queniuqe.com,DIRECT
+  - DOMAIN-SUFFIX,dl.steam.clngaa.com,DIRECT
+  - DOMAIN-SUFFIX,st.dl.bscstorage.net,DIRECT
+  - DOMAIN-SUFFIX,st.dl.eccdnx.com,DIRECT
+  - DOMAIN-SUFFIX,st.dl.pinyuncloud.com,DIRECT
+  - DOMAIN-SUFFIX,steampowered.com.8686c.com,DIRECT
+  - DOMAIN-SUFFIX,steamstatic.com.8686c.com,DIRECT
+  - DOMAIN,lv.queniujq.cn,DIRECT
+  - DOMAIN,xz.pphimalayanrt.com,DIRECT
+  - DOMAIN-SUFFIX,steam-chat.com,Steam 代理
+  - DOMAIN-SUFFIX,steamcommunity.com,Steam 代理
+  - DOMAIN-SUFFIX,steamcontent.com,Steam 代理
+  - DOMAIN-SUFFIX,steamgames.com,Steam 代理
+  - DOMAIN-SUFFIX,steampowered.com,Steam 代理
+  - DOMAIN-SUFFIX,steamserver.net,Steam 代理
+  - DOMAIN-SUFFIX,steamstatic.com,Steam 代理
+  - DOMAIN-SUFFIX,steamusercontent.com,Steam 代理
+  - DOMAIN-SUFFIX,valve.net,Steam 代理
+  - DOMAIN-SUFFIX,valvesoftware.com,Steam 代理
+  - DOMAIN-SUFFIX,s.team,Steam 代理
+  - GEOSITE,steam,Steam 代理
+  - PROCESS-PATH-REGEX,(?i)leigod,DIRECT
+  - PROCESS-NAME,r5apex_dx12.exe,DIRECT
+  - PROCESS-NAME,start_protected_game.exe,DIRECT
+  - PROCESS-NAME,EasyAntiCheat_EOS.exe,DIRECT
+  - DOMAIN-SUFFIX,example.org,流媒体
+  - GEOSITE,example,DIRECT
+  - RULE-SET,ruleset-1,流媒体
+  - PROCESS-NAME,example-process.exe,DIRECT
+  - DOMAIN-SUFFIX,proxy.example.com,🚀 自动选择
+  - DOMAIN-SUFFIX,ads.example.com,广告拦截
+  - DOMAIN-SUFFIX,example.com,🇨🇳 国内直连
+  - DOMAIN-SUFFIX,example.net,🇨🇳 国内直连
+  - IP-CIDR,192.0.2.10/32,🇨🇳 国内直连,no-resolve
+  - IP-CIDR,198.51.100.0/32,🚀 自动选择,no-resolve
+  - RULE-SET,广告集合_rules,流媒体
+  - GEOSITE,private,🇨🇳 国内直连
+  - GEOSITE,onedrive,🇨🇳 国内直连
+  - GEOSITE,microsoft@cn,🇨🇳 国内直连
+  - GEOSITE,category-games@cn,🇨🇳 国内直连
+  - GEOSITE,geolocation-!cn,🚀 自动选择
+  - GEOSITE,cn,🇨🇳 国内直连
+  - GEOIP,telegram,🚀 自动选择
+  - GEOIP,private,🇨🇳 国内直连,no-resolve
+  - MATCH,🚦 节点选择

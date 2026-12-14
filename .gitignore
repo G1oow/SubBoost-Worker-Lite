@@ -29,3 +29,5 @@ worker/dist/
 .playwright-mcp/
 # Claude Code 会话导出（MB 级，含本机地址与 token）
 claudecode-session-*.json
+# 本机工具链下载的第三方客户端（数百 MB）：`git add -A` 会把它们永久锁进历史
+v2rayN-*/

@@ -118,6 +118,26 @@ async function readBodyWithLimit(response: Response, budget: ByteBudget): Promis
   return new TextDecoder().decode(bytes);
 }
 
+/**
+ * 保留头的值由本模块决定：调用方传 `user-agent` / `accept`（大小写变体）时不能与模块值共存，
+ * 否则 `Headers` 会把两份值用逗号拼成一个重复头，上游看到的 UA 就变了。
+ */
+const RESERVED_REQUEST_HEADERS = new Set(["user-agent", "accept"]);
+
+function buildRequestHeaders(
+  customHeaders: Record<string, string> | undefined,
+  userAgent: string
+): Record<string, string> {
+  const headers: Record<string, string> = {};
+  for (const [name, value] of Object.entries(customHeaders ?? {})) {
+    if (RESERVED_REQUEST_HEADERS.has(name.toLowerCase())) continue;
+    headers[name] = value;
+  }
+  headers["User-Agent"] = userAgent;
+  headers.Accept = ACCEPT_HEADER;
+  return headers;
+}
+
 async function performRequest(
   url: string,
   options: Required<Pick<SafeFetchOptions, "userAgent" | "maxRedirects" | "maxBytes">> & {
@@ -130,6 +150,9 @@ async function performRequest(
   const fetchImpl = deps.fetchImpl ?? fetch;
   let currentUrl = url;
   let redirects = 0;
+  // 自定义头只认调用方指定的那个主机：`X-App-Password` 这类凭据一旦跟着 302 走到第三方域，
+  // 就等于允许上游用一个重定向把口令收走。首跳通过 SSRF 校验后再取它的 host。
+  let credentialHost: string | null = null;
   // 整条重定向链共用一个超时信号：每跳各自 timeout 会让最坏耗时变成 (maxRedirects + 1) × 超时
   const signal = AbortSignal.timeout(attemptTimeoutMs);
   // 字节预算同样整链共享，避免「每跳各读一份上限」
@@ -138,16 +161,17 @@ async function performRequest(
   while (true) {
     const validation = validatePublicHttpUrl(currentUrl);
     if (!validation.ok) throw new FetchBlockedError(validation.reason);
+    // 首跳是调用方自己指定的地址（已通过 SSRF 校验），它的 host 才是允许收自定义头的那一个
+    credentialHost ??= new URL(currentUrl).host;
 
     // 不再包 try/catch：原来两个分支都是 `throw err`，包一层只增加阅读成本
     const response = await fetchImpl(currentUrl, {
       method: "GET",
-      // 自定义头在前、UA/Accept 在后：调用方不能覆盖这两个由本模块决定的头
-      headers: {
-        ...(options.headers ?? {}),
-        "User-Agent": options.userAgent,
-        Accept: ACCEPT_HEADER,
-      },
+      // 自定义头只在本主机带（跨主机跳转后 UA / Accept 照发，它们不含凭据）
+      headers: buildRequestHeaders(
+        new URL(currentUrl).host === credentialHost ? options.headers : undefined,
+        options.userAgent
+      ),
       redirect: "manual",
       signal,
     });
