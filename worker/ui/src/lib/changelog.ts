@@ -37,6 +37,27 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.13.14",
+    date: "2026-12-14",
+    title: "httpupgrade 与并发写边界",
+    sections: [
+      {
+        label: "修复",
+        items: [
+          "VMess 分享串写成 `type=httpupgrade` 但没带 `path` / `host` 时，生成的节点现在会带上 `v2ray-http-upgrade` 标记；此前两个标记被静默丢掉，客户端按普通 WebSocket 握手，这类节点连不上。",
+          "另一个标签页已经删掉的订阅，再点删除会先提示「数据已被其他标签页修改」并重拉列表，已删除的卡片不会继续留在页面上。",
+          "源被全部删除后，已存在的订阅不再从页面上消失：链接卡片照常显示，可以改名、删除，重新添加源后照旧生成。",
+        ],
+      },
+      {
+        label: "变更",
+        items: [
+          "`PUT /api/sources` 与其余写接口保持一致：`baseUpdatedAt` 也接受放在查询串里，body 与查询串给出不同值时报 400，不再静默忽略查询串。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.13.13",
     date: "2026-12-14",
     title: "解析与分组内部重构",

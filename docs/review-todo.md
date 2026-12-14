@@ -377,6 +377,45 @@ P2-5、P2-6、P3-1、P3-2、P3-3、P3-5、P3-6、P3-7、P3-8、P4-1、P4-2、P4-
 - `negativeCacheKey` 把订阅 token 直接拼进 Cache API 的 key。Cache key 不进 HTTP 日志也不进 Logpush，属于可接受的取舍；若要更严，可改成把凭据先 sha256 再入 key（函数与调用点需改异步）。
 - 文档里长期写作 `AES-256-GCM`，实际实现是 AES-256-GCM。这是既有笔误，不属于本轮改动范围，建议单独修正。
 
+### 1.13.14（已完成）—— dev 累计改动的二次 review 与端到端回归
+
+对 `main..dev`（12 个提交、60 文件、+3107/−758，1.13.7 → 1.13.13）做了一轮只读 review
+加一轮真实运行时 E2E（本地 `wrangler dev` / workerd，71 项断言）。E2E 覆盖：鉴权与 401、
+SSRF 拦截（回环 + 非白名单端口 + 云元数据主机名）、源保存的整表版本 409 与「无半写」、
+刷新与快照、`/api/sources/:id/nodes`、归属地 gzip 查表（公网 IP 命中两位码、保留地址空）、
+命名模板 `{flag}{name}`、`/api/nodes/parse`（ws / tcp+http 伪装 / 坏链接 / 空白）、
+订阅 YAML 与 `?format=b64` / `?format=age`、ETag 304、`PATCH` 409、
+短链创建与轮换后旧码 404、链式代理（`PUT /api/config` → 绑定订阅 → YAML 里 `dialer-proxy`）、
+`/api/dashboard`、删除后 404。**过程中还实测到 60 次/分钟的业务限流生效（429 RATE_LIMITED）。**
+
+review 找到 5 条，本版修掉 4 条（每条都补了会红的回归用例）：
+
+- **VMess httpupgrade 标记被丢（中）**：`applyVmessWsTransport` 决定「要不要产出 `ws-opts`」
+  的条件漏了 `isHttpUpgrade`，`vmess://uuid@host:443?type=httpupgrade&security=tls`（不带
+  `path`/`host`）会只输出 `network: ws`，`v2ray-http-upgrade` / `-fast-open` 静默丢失，
+  mihomo 按普通 WS 握手。已把 `isHttpUpgrade` 纳入条件；`vmess.test.ts` 新增用例，
+  **临时去掉修复后该用例正好红在缺这两个字段**。
+- **删除不存在的订阅先报 404（低）**：`deleteSubscription` 把「记录还在不在」放在版本校验之前，
+  另一个标签页已删除时，老客户端拿到 404 而管理端只对 409 重拉，卡片会一直留在界面上。
+  已把 `assertSubsVersion` 提前；`store.test.ts` 新增用例（删除最新一条 → 版本回退 → 409）。
+- **`PUT /api/sources` 静默忽略查询串版本（低）**：其余写接口都走 `readBaseUpdatedAt(body, url)`，
+  只有它没传 `url`。已统一；`router.test.ts` 新增「查询串过期 → 409 / 当前值 → 200 /
+  body 与查询串冲突 → 400」。
+- **保留头大小写变体（低）**：`safe-fetch` 用对象展开挡 `User-Agent`/`Accept`，调用方传
+  `user-agent`/`accept` 时两份值会被 `Headers` 拼成逗号重复头。改为统一收口函数按小写过滤；
+  `safe-fetch.test.ts` 新增用例。
+
+第 5 条来自浏览器端 E2E（review 没看出来）：`subscriptions-panel.tsx` 把「源为空」的空态放在
+订阅列表之前，**源被全部删除后已存在的订阅会整块消失**——卡片、链接、改名与删除入口都没了，
+而后端在源全删时仍保留订阅（指定源的空绑定，链接照常输出「当前订阅暂无绑定源」提示节点）。
+已改成「有订阅就先渲染订阅」，空态只在没有订阅时按有无源分两种文案；
+`subscriptions-panel.test.ts` 新增用例（`sources: []` 时仍能看到订阅名与「修改…的源」按钮）。
+
+仍未改（只登记，需产品判断）：`createGeneratedProxyGroup` 只在 `groupType === "url-test"` 时使用
+`groupTestUrl`，自定义 **fallback** 组的 `advanced.testUrl` 被静默忽略（`proxy-groups.test.ts`
+里那个值就叫 `.../ignored`，看起来是有意为之，但 mihomo 的 fallback 支持 `url`）。
+改它会让既有生成结果变化，按「不擅自扩范围」留待确认。
+
 ### 1.13.13（已完成）—— P2 批次⑤：VMess 解析与代理组生成拆分
 
 对应 [`docs/p2-hardening-plan.md`](p2-hardening-plan.md) 第 5 节方案 3，逐项数据见同文件
