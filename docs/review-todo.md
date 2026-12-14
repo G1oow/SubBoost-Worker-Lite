@@ -377,6 +377,30 @@ P2-5、P2-6、P3-1、P3-2、P3-3、P3-5、P3-6、P3-7、P3-8、P4-1、P4-2、P4-
 - `negativeCacheKey` 把订阅 token 直接拼进 Cache API 的 key。Cache key 不进 HTTP 日志也不进 Logpush，属于可接受的取舍；若要更严，可改成把凭据先 sha256 再入 key（函数与调用点需改异步）。
 - 文档里长期写作 `AES-256-GCM`，实际实现是 AES-256-GCM。这是既有笔误，不属于本轮改动范围，建议单独修正。
 
+### 1.13.12（已完成）—— P2 批次④：Worker 产物一半是 IP 库
+
+对应 [`docs/p2-hardening-plan.md`](p2-hardening-plan.md) 的 P2-A **方案 A**，实测数字见
+[`docs/p2-hardening-build.md`](p2-hardening-build.md)。
+
+- **构建期**：`scripts/lib/ip-country-data.cjs` 的 `renderModule` 把段表先 `gzipSync(level: 9)`
+  再 base64，导出名从 `IP_COUNTRY_RUNS` 改为 `IP_COUNTRY_RUNS_GZIP`；
+  `buildModule` 的 stats 补 `gzipBytes`，生成脚本的日志同时打印段表、gzip 与字面量体积。
+- **运行期**：`geo/ip-country.ts` 拆成 `decodeRunsBytes` → `decodeIpCountryTable`（未压缩 base64，
+  单测与合成数据）/ `decodeGzipIpCountryTable`（gzip+base64）/ `createGzipIpCountryLookup`
+  （失败退化成「永远查不到」）/ `ensureIpCountryReady`（幂等，每个 isolate 一次）。
+  **同步查表 API 没变**（`IpCountryLookup` 仍是 `(ip) => string`），只是在入口先 await。
+- **收益**：Worker 脚本 Total Upload **2190.63 → 1582.62 KiB**（−27.8%），
+  gzip **712.55 → 632.58 KiB**（−11.2%）；字面量 1,162,512 → **538,824** 字节（−53.7%）。
+  段表内容本身没动（871,884 字节，与改前逐字节相同）。
+- **修正方案的预期**：原方案写「gzip 后产物体积几乎不变」，实测上传体积也降了 11%
+  （因为整体打包再压一次也受益）；但真正的收益仍在原始体积与冷启动解析的字符串。
+- **退化路径**：解压失败或运行时没有 `DecompressionStream` 时查表返回空串，
+  `{flag}` / `{region}` 回到「查不到」，订阅照常生成，不抛异常。
+- **回归**：`ip-country.test.ts` 新增 3 条（解开后能查到公网地址、坏字面量退化、
+  无 `DecompressionStream` 退化）；`ip-country-data.test.ts` 新增 2 条
+  （模块字面量 gzip 往返、不再出现未压缩字面量）。216 文件 / 2300 用例全绿。
+- **未做**：方案 B（数据挪 KV / 静态资源）保持原判断，先看 A 的效果。
+
 ### 1.13.11（已完成）—— P2 批次③：`packages/core` 重复实现与超长函数
 
 对应 [`docs/p2-hardening-plan.md`](p2-hardening-plan.md) 的 P2-E 方案 1 + 方案 2（方案 3 明确不做），

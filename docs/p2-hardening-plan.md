@@ -75,6 +75,33 @@ gzip 后的产物体积几乎不变（因为整体本来就会 gzip），但**�
 - 新增回归测试：`ip-country.test.ts` 覆盖「解码失败 → 查询退化为空串」，不抛异常。
 - `npm run worker:build` 后 `worker/dist/assets/*.js` 里**不出现** `IP_COUNTRY_RUNS`（现在就没有，防回归）。
 
+### 施工记录（1.13.12 已完成，方案 A）
+
+| 指标 | 改前 | 改后 |
+| --- | --- | --- |
+| Worker 脚本 Total Upload | 2190.63 KiB | **1582.62 KiB**（−608.01 KiB，−27.8%） |
+| Worker 脚本 gzip | 712.55 KiB | **632.58 KiB**（−79.97 KiB，−11.2%） |
+| `IP_COUNTRY_RUNS*` 字面量 | 1,162,512 字节 | **538,824 字节**（−53.7%） |
+
+明细与复现命令见 [`docs/p2-hardening-build.md`](p2-hardening-build.md)。
+
+- 构建期：`scripts/lib/ip-country-data.cjs` 的 `renderModule` 先 `gzipSync(level: 9)` 再 base64，
+  导出名改成 `IP_COUNTRY_RUNS_GZIP`；`buildModule` 的 stats 补 `gzipBytes`。
+- 运行期：`ip-country.ts` 拆出 `decodeRunsBytes`（未压缩字节流）/ `decodeIpCountryTable`
+  （未压缩 base64，单测与合成数据用）/ `decodeGzipIpCountryTable`（gzip+base64）/
+  `createGzipIpCountryLookup`（失败退化成「永远查不到」，不抛）/ `ensureIpCountryReady`
+  （幂等，每个 isolate 一次）。
+- **同步查表不受影响**：`IpCountryLookup` 仍是 `(ip) => string`，只是在入口先 await 一次。
+  Worker 侧新增 await 的位置：`pipeline.ts` 的 `generateSubscription` / `loadSubscriptionNodes` /
+  `previewConfig`，`router.ts` 的 `/api/nodes/parse`、`/api/monitor/servers`、
+  `/api/sources/:id/nodes`。
+- 回归：`ip-country.test.ts` 新增「解开后能查到公网地址」「坏字面量→查表退化为空串且不抛」
+  「运行时没有 DecompressionStream 时同样退化」；`ip-country-data.test.ts` 新增 gzip 往返
+  （模块里的字面量必须能被运行时解开）与「模块里不再有未压缩字面量」。
+- 期望修正：方案里写「gzip 后的产物体积几乎不变」只对了一半——字面量本身是 base64（熵高），
+  整体再压缩几乎压不动；真实收益在**原始体积与冷启动解析的字符串**，gzip 上传体积顺带降 11%。
+- 未做的 B 方案（数据挪到 KV / 静态资源）保持原判断：先看 A 的效果，需要再开单独版本。
+
 ---
 
 ## 2. P2-B 管理端单 chunk 909 KB，重依赖全在首屏
@@ -381,9 +408,21 @@ P2-E 的施工细节见上文第 5 节「施工记录」，结论：
 - 行数目标「净减少 ≥150」未达成（实际净 +126），原因与分解已写进第 5 节；
 - `buildNodeFromConfig`、`generateProxyGroups` 未拆，只登记。
 
-仍未做（按批次顺序）：P2-A 方案 A（④，Worker 产物瘦身）。
 
-顺带登记的遗留（不在批次①②③范围）：
+### 批次④ 已完成（1.13.12）
+
+P2-A 方案 A 的明细见上文第 1 节「施工记录」与 [`docs/p2-hardening-build.md`](p2-hardening-build.md)：
+
+- Worker 脚本 Total Upload 2190.63 → **1582.62 KiB**，gzip 712.55 → **632.58 KiB**；
+- 段表本身没动（871,884 字节），只是把 1,162,512 字节的 base64 字面量换成 **538,824 字节**的
+  gzip+base64，运行时首次查询前 `DecompressionStream` 解开一次并缓存；
+- 同步查表 API 未变，`await ensureIpCountryReady()` 只加在 Worker 的六个入口；
+- 解码失败或运行时没有 `DecompressionStream` 时退化为「查不到」，订阅照常生成。
+
+四个批次全部完成。仍未做（按性价比与风险另开版本）：P2-A 方案 B（数据挪 KV / 静态资源）、
+`buildNodeFromConfig` 分派表化、`generateProxyGroups` 拆分、ESLint type-checked（P3-4）。
+
+顺带登记的遗留（不在批次①~④范围）：
 
 - `dashboard-panel.tsx:404-416` 的源状态点同样只有颜色，但那一行相邻就有「远程 / 手动 + 名称」，读屏不缺上下文，因此本批只给状态页补文字等价物；若要全仓统一，建议与 P2-E 一起做。
 - `packages/core/src/package.json`（`version: 0.0.0` 的游离文件）仍在工作区未跟踪，属于本机产物，本批只登记、未删除。

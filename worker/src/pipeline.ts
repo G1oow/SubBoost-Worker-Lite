@@ -1,6 +1,7 @@
 import { buildGenerateOptionsFromConfig, normalizeProxyChains } from "@subboost/core/subscription/config-utils";
 import { configToYaml, generateClashConfig, generateClashYaml } from "@subboost/core/generator";
 import { buildNodeContentKey, stableJsonStringify } from "@subboost/core/node-identity";
+import { ensureIpCountryReady } from "@subboost/core/geo/ip-country";
 import {
   collectChainSourceIds,
   type ProxyChainStatus,
@@ -442,6 +443,8 @@ export async function generateSubscription(
     snapshots?: Map<string, SnapshotRecord | null>;
   }
 ): Promise<GenerateSubscriptionResult> {
+  // `{flag}` / `{region}` 要查离线 IP 库；内置表是 gzip 的，在这里先解开一次再进同步查表
+  await ensureIpCountryReady();
   const { store } = deps;
   // 配置要先读：链是订阅级选择，得先知道这个订阅挂了哪些链，才能把它们的源并进目标集合
   const config = opts.config ?? (await store.getConfig()).config;
@@ -546,6 +549,7 @@ export async function loadSubscriptionNodes(
   sub: StoredSubscription,
   options: { order?: "saved" | "source" } = {}
 ): Promise<SubscriptionCanvasNodes> {
+  await ensureIpCountryReady();
   const { store } = deps;
   const { config } = await store.getConfig();
   const chains = selectSubscriptionChains(config, sub);
@@ -637,6 +641,7 @@ export async function previewConfig(
   deps: PipelineDeps,
   config: Record<string, unknown>
 ): Promise<ConfigPreviewResult> {
+  await ensureIpCountryReady();
   const draftChains = normalizeProxyChains(config.proxyChains);
   // 链引用的源即使被停用也要读快照：链的节点可能恰好来自这些源
   const summaries = await deps.store.listSourceSummaries();

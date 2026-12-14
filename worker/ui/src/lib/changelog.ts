@@ -37,6 +37,19 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.13.12",
+    date: "2026-12-14",
+    title: "Worker 产物体积",
+    sections: [
+      {
+        label: "变更",
+        items: [
+          "内置 IP 归属地库改成构建期压缩：Worker 脚本从 2.19 MB 降到 1.58 MB（gzip 712 → 632 KiB），冷启动要解析的字符串少一半。节点命名模板的 `{flag}` / `{region}` 行为不变；运行时没有解压能力时只是查不到归属地，订阅照常生成。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.13.11",
     date: "2026-12-14",
     title: "配置生成内部重构",
