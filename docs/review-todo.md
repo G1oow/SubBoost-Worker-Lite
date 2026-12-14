@@ -377,6 +377,22 @@ P2-5、P2-6、P3-1、P3-2、P3-3、P3-5、P3-6、P3-7、P3-8、P4-1、P4-2、P4-
 - `negativeCacheKey` 把订阅 token 直接拼进 Cache API 的 key。Cache key 不进 HTTP 日志也不进 Logpush，属于可接受的取舍；若要更严，可改成把凭据先 sha256 再入 key（函数与调用点需改异步）。
 - 文档里长期写作 `AES-256-GCM`，实际实现是 AES-256-GCM。这是既有笔误，不属于本轮改动范围，建议单独修正。
 
+### 1.13.15（已完成）—— 第 5 条：组级测速地址对 fallback / load-balance 生效
+
+1.13.14 里只登记的这条，确认是真缺陷而不是「有意为之」：`buildTypedProxyGroup` 本来就会给
+url-test / fallback / load-balance 三类都写 `url`（mihomo 的 fallback 与 load-balance 也支持
+健康检查地址），而 `createGeneratedProxyGroup` 的取值写成
+`groupType === "url-test" ? groupTestUrl || testUrl : testUrl`，于是另外两类填的组级地址被静默
+换成全局地址。`proxy-groups.test.ts` 里那个 `.../ignored` 只是当时不够显眼的写法，不是契约。
+
+- 取值规则改为 `options.groupTestUrl || context.testUrl`：所有会输出 `url` 的类型都认组级地址，
+  留空回落全局；内置分组仍要先被高级设置改成测速/均衡类型，才会从固定成员 select 变成带 url 的组。
+- 顺手把 `createGeneratedProxyGroup` 的 6 个位置参数收成一个 options 对象（strategy / extraFields /
+  groupTestUrl），调用点从「一串 undefined 占位」变成具名参数，避免这次改错位。
+- 用例：`proxy-groups.test.ts` 覆盖 url-test / fallback / load-balance 的自定义组、被改成
+  fallback / load-balance 的内置组（「国内直连」「广告拦截」）、以及留空回落全局；
+  仍是 select 的分组断言不输出 `url`。
+
 ### 1.13.14（已完成）—— dev 累计改动的二次 review 与端到端回归
 
 对 `main..dev`（12 个提交、60 文件、+3107/−758，1.13.7 → 1.13.13）做了一轮只读 review
@@ -410,11 +426,6 @@ review 找到 5 条，本版修掉 4 条（每条都补了会红的回归用例�
 而后端在源全删时仍保留订阅（指定源的空绑定，链接照常输出「当前订阅暂无绑定源」提示节点）。
 已改成「有订阅就先渲染订阅」，空态只在没有订阅时按有无源分两种文案；
 `subscriptions-panel.test.ts` 新增用例（`sources: []` 时仍能看到订阅名与「修改…的源」按钮）。
-
-仍未改（只登记，需产品判断）：`createGeneratedProxyGroup` 只在 `groupType === "url-test"` 时使用
-`groupTestUrl`，自定义 **fallback** 组的 `advanced.testUrl` 被静默忽略（`proxy-groups.test.ts`
-里那个值就叫 `.../ignored`，看起来是有意为之，但 mihomo 的 fallback 支持 `url`）。
-改它会让既有生成结果变化，按「不擅自扩范围」留待确认。
 
 ### 1.13.13（已完成）—— P2 批次⑤：VMess 解析与代理组生成拆分
 

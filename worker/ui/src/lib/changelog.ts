@@ -37,6 +37,19 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.13.15",
+    date: "2026-12-14",
+    title: "分组测速地址",
+    sections: [
+      {
+        label: "修复",
+        items: [
+          "给单个分组填的「测速地址」现在对 fallback 与 load-balance 组也生效；此前只有 url-test 组认这个值，另外两类会静默回落到全局测速地址。留空时行为不变。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.13.14",
     date: "2026-12-14",
     title: "httpupgrade 与并发写边界",
