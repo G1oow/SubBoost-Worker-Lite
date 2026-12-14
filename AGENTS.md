@@ -304,10 +304,55 @@ git switch dev; git merge --no-ff main   # 让 dev 不落后，否则下次合�
 - `changelog.ts` 顶部条目必须与发布版本一致，`changelog.test.ts` 会断言当前 `package.json`
   版本有条目；漏写会在 `npm run test:unit` 里红。
 - 破坏性变更在写代码的那次提交里就把「升级注意」写进条目，不要等发版时回忆。
-- CI（`.github/workflows/ci.yml`）在 `push: dev` / `push: main` 与 PR 上都会跑，
-  所以不需要为隔离再开功能分支。
+- CI 的触发范围与用例分配见下面「CI 触发与额度」；日常改动推到 `dev` 就会跑，不需要为隔离再开功能分支。
 - 授权边界：推 `dev`、推 `main` / 打 tag / 建 Release 是**两次独立授权**，前一次不隐含后一次；
   都沿用「未经用户当次明确同意不 push」的红线。
+
+## CI 触发与额度
+
+Actions 的运行不是免费噪音：它会占排队位、把 Actions 页面刷满，还会遮住真正失败的那次运行。
+2026-12 做过一次裁剪，结论记在这里，改 `.github/workflows/` 之前先读。
+
+### 当前触发范围
+
+| 工作流 | 触发 | 备注 |
+| --- | --- | --- |
+| `ci.yml` | `push` 到 `dev` / `main`、任意 PR、手动 dispatch | 纯文档改动（`*.md`、`docs/**`）由 `paths-ignore` 跳过 |
+| `codeql.yml` | `push` / PR 到 `main`、每周一 cron | 仓库里的状态是 `disabled_manually`，实际不跑；要恢复先确认 Settings |
+| `geo-data-check.yml` | 每周一 cron | 接口查 `total_count` 为 0，从未触发过；cron 为何不生效要先排查，别以为它在跑 |
+
+### 用例分配：`dev` 只跑单元测试
+
+- `push` 到 `dev` 跑 `npm run test:unit`；PR 与 `push` 到 `main` 跑 `npm run test:coverage`。
+- 两套 vitest 配置的**用例集相同**（`test/` 下只有 `regression/core` 与 `regression/tooling`，
+  都已收在 `vitest.config.ts` 的 `include` 里），差别只有覆盖率报告与阈值门，
+  所以这次替换不减少任何用例。反过来把 `dev` 也换成 coverage 只是白等。
+- 实测一次成功的 CI：整个 job 约 70 秒，其中 `test:coverage` 占 37 秒（`npm ci` 10 秒、
+  `lint` 9 秒、`typecheck` 6 秒、`audit` 与 `build` 各不到 1 秒）。
+- 覆盖率阈值（`packages/**` 与 `scripts/**` 的 lines/statements/functions 97、branches 96）
+  **只在 PR 与 `main` 上卡**。不要为了省时间把它从 PR 或 `main` 上摘掉。
+
+### 不要做清单
+
+- 别给 `push` 加更多分支：同一分支的新提交已由 `concurrency` 的 `cancel-in-progress` 取消旧任务，
+  重复触发不会叠加，但多分支会把运行列表刷满。
+- 别把 `paths-ignore` 扩到代码目录：`*.md` 与 `docs/**` 之外的路径都可能被测试或构建断言引用。
+- 别拿「省额度」给公开仓库的裁剪做论证：本仓库是 public，标准 runner 的分钟数不计费，
+  收益是排队时间与页面可读性，不是账单。真要查额度先确认是哪个仓库
+  （`/users/<user>/settings/billing/actions` 需要 `user` scope），别对公开仓库下手。
+- 如果以后给 `main` 加分支保护并要求 `check` 为必需检查，**必须先改 `paths-ignore`**：
+  纯文档 PR 不会触发 CI，那个必需检查会永远 pending 把 PR 卡死。
+
+### 教训：`.github/` 下的文件会被无关提交夹带
+
+`dependabot.yml` 在 `de7738d` 已经删除并合入 `main`，`8e29bed`（一个 `fix:` 提交）又在父提交
+没有该文件的情况下整份加了 45 行回来，于是每周一多出两条 `Dependabot Updates` 运行，
+直到 `1270e06` 才重新删掉。
+
+- 提交前看 `git status` 与 `git diff --cached --stat`，确认没有夹带 `.github/` 下的无关改动。
+- `git add -A` 在这个仓库尤其危险：docs、脚本、配置混在一起，夹带一个配置文件不会让任何校验变红。
+- 想恢复自动依赖升级：`ci.yml` 里的 `npm audit --omit=dev --audit-level=high` 仍在跑，
+  重新加回 `dependabot.yml` 属于纯增量，要单独一次提交并写清动机。
 
 ## 提交规范
 
