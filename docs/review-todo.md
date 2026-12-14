@@ -399,6 +399,9 @@ P2-5、P2-6、P3-1、P3-2、P3-3、P3-5、P3-6、P3-7、P3-8、P4-1、P4-2、P4-
   **+372 / −246 = 净 +126**。原方案的「净减少 ≥150 行」做不到：六处重复本身每处只有 5–18 行，
   合并后还要补共享定义与中文注释，而阶段拆分带来签名/返回类型/串联的开销。
   没有为凑行数删注释或合并无关逻辑。
+- **fixture 换行**：`.gitattributes` 里给 `packages/core/src/generator/__fixtures__/*.yaml`
+  声明 `eol=lf`。仓库 `core.autocrlf=true`，不声明的话 Windows 检出后 fixture 会变 CRLF，
+  逐字比较的黄金测试在全新克隆上必红；已用 `git checkout-index` 模拟重新检出验证（CR 计数仍为 0）。
 - **未做（只登记）**：`parser/protocols/vmess.ts` 的 `buildNodeFromConfig`（约 176 行、20+ 分支）
   按方案 3 不动；`generator/proxy-groups.ts` 的 `generateProxyGroups`（约 375 行）本轮也没拆。
 - **版本与更新日志**：版本号 1.13.11。纯重构版本本来不该写 changelog，但
