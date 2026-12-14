@@ -115,6 +115,18 @@ gzip 后的产物体积几乎不变（因为整体本来就会 gzip），但**�
 - 新增回归：`worker/ui/src/components/render.test.ts` 或新用例断言「首屏不请求分享弹窗的 chunk」——
   用 `vi.mock` 拦 `import("qrcode.react")` 计数更稳，不做像素级断言。
 - 本地预览（`http://127.0.0.1:8799`）手动过一遍：订阅页 → 分享弹窗 → 拖拽排序，行为不变。
+### 施工记录（1.13.10 已完成）
+
+| 项 | 落地内容 | 结果 |
+| --- | --- | --- |
+| 分包 | vite 8 用 rolldown，`manualChunks` 已废弃，改用 `build.rolldownOptions.output.codeSplitting.groups`：`react`（218.75 kB）/ `radix`（108.76 kB）/ `icons`（18.16 kB）/ `dnd-kit`（44.26 kB）/ `qrcode`（16.16 kB）各自成 chunk | 入口 chunk 931.70 kB → **473.77 kB**（gzip 302.67 → **155.27 kB**），500 kB 警告消失 |
+| 懒加载 | `subscriptions-panel.tsx` 用 `React.lazy` + `Suspense` 动态 import `subscription-share-dialog` 与 `subscription-age-dialog`；首次打开后才挂载并常驻（卸载会掐掉 Radix 的 `data-[state=closed]` 退场动画与关闭后的焦点归位） | `worker/dist/index.html` 的 preload 列表不含 `qrcode` / 两个弹窗 chunk；分享弹窗 + 二维码合计 25 kB 落到点开时 |
+| 回归 | `subscriptions-panel.test.ts` 新增 3 条：首屏无 `role="dialog"`、无 `canvas`，点开分享后才出现；age 弹窗同理；源码守卫断言两个弹窗保持 `import(...)` 且 `vite.config.ts` 仍带分包分组 | 215 文件 / 2292 用例全绿 |
+| 取舍 | 拖拽引擎仍随首屏加载，只拆 chunk 不懒加载——懒加载会让第一次拖拽先等一次网络往返 | 与本节「待讨论」的倾向一致，留待主 chunk 再涨时重估 |
+
+未做且不在本批范围：CSS 仍为单个 119.34 kB（gzip 20.90 kB）文件；共享 `clipboard` chunk 38.94 kB
+同时被入口与懒加载弹窗引用，属于两边都要的部分。
+
 
 ---
 
@@ -330,9 +342,18 @@ gzip 后的产物体积几乎不变（因为整体本来就会 gzip），但**�
 | P2-D | `.gitignore` 加 `v2rayN-*/`（416 MB 未跟踪目录不再出现在 `git status`，**未删除**该目录） | `git check-ignore -v v2rayN-windows-64` 命中 `.gitignore:33` |
 | P2-D | `check-repo-hygiene.cjs` 新增未跟踪体积检查：纯函数 `evaluateUntrackedSizes(entries, limits?)`（单文件 > 5 MB、合计 > 50 MB 报错）+ `untrackedFiles()`（`git status --porcelain --untracked-files=all -z`）+ `statFileSize()`；无 `.git` 时优雅跳过 | 仓库根造 6 MB 未跟踪文件 → `node scripts/check-repo-hygiene.cjs` 退出码 1 并指出路径与体积；删除后退出码 0；`repo-hygiene.test.ts` 新增 4 条用例 |
 
-仍未做（按批次顺序）：P2-B（②）、P2-E（③）、P2-A 方案 A（④）。
+### 批次② 已完成（1.13.10）
 
-顺带登记的遗留（不在批次①范围）：
+P2-B 的施工细节与逐项数据见上文第 2 节「施工记录」，这里只留结论：
+
+- 入口 chunk 931.70 kB → **473.77 kB**（gzip 302.67 → **155.27 kB**），`worker:build` 的体积警告消失；
+- 分包走 rolldown 的 `output.codeSplitting.groups`（`manualChunks` 在 vite 8 已废弃）；
+- 分享 / age 弹窗改为 `React.lazy` 动态 import，首次打开后常驻挂载，退场动画与焦点归位不变；
+- `subscriptions-panel.test.ts` 新增 3 条回归（首屏无弹窗与 `canvas`、age 同理、源码守卫）。
+
+仍未做（按批次顺序）：P2-E（③）、P2-A 方案 A（④）。
+
+顺带登记的遗留（不在批次①②范围）：
 
 - `dashboard-panel.tsx:404-416` 的源状态点同样只有颜色，但那一行相邻就有「远程 / 手动 + 名称」，读屏不缺上下文，因此本批只给状态页补文字等价物；若要全仓统一，建议与 P2-E 一起做。
 - `packages/core/src/package.json`（`version: 0.0.0` 的游离文件）仍在工作区未跟踪，属于本机产物，本批只登记、未删除。

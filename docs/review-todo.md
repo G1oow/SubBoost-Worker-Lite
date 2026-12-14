@@ -377,6 +377,27 @@ P2-5、P2-6、P3-1、P3-2、P3-3、P3-5、P3-6、P3-7、P3-8、P4-1、P4-2、P4-
 - `negativeCacheKey` 把订阅 token 直接拼进 Cache API 的 key。Cache key 不进 HTTP 日志也不进 Logpush，属于可接受的取舍；若要更严，可改成把凭据先 sha256 再入 key（函数与调用点需改异步）。
 - 文档里长期写作 `AES-256-GCM`，实际实现是 AES-256-GCM。这是既有笔误，不属于本轮改动范围，建议单独修正。
 
+### 1.13.10（已完成）—— P2 批次②：管理端首屏拆包
+
+对应 [`docs/p2-hardening-plan.md`](p2-hardening-plan.md) 的 P2-B，验收数据与施工记录见该文件第 2 节与第 10 节。
+
+- **首屏字节**：入口 chunk 931.70 kB → **473.77 kB**（gzip 302.67 kB → **155.27 kB**），
+  `worker:build` 的「chunks larger than 500 kB」警告消失。
+- **分包**：vite 8 走 rolldown，`manualChunks` 已废弃，改用
+  `build.rolldownOptions.output.codeSplitting.groups`，把 `react` / `radix` / `icons` /
+  `dnd-kit` / `qrcode` 拆成独立 chunk（可长缓存）。
+- **懒加载**：`subscriptions-panel.tsx` 用 `React.lazy` + `Suspense` 动态 import 分享弹窗与
+  age 弹窗；`qrcode.react`（16.16 kB）因此只在点开分享时下载。弹窗**首次打开后常驻挂载**，
+  关掉就卸载会掐掉 Radix 的退场动画与关闭后的焦点归位。
+- **有意没做**：拖拽引擎仍随首屏加载（`44.26 kB`），只拆 chunk 不懒加载——懒加载会给
+  第一次拖拽加一次网络往返，破坏「按下即拖」。与方案的取舍一致，留待主 chunk 再涨时重估。
+- **回归**：`subscriptions-panel.test.ts` 新增 3 条——首屏无 `role="dialog"`、无 `canvas`，
+  点开后才出现；age 弹窗同理；源码守卫断言两个弹窗保持 `import(...)`、
+  且 `vite.config.ts` 仍带分包分组。
+
+验证：`worker/dist/index.html` 的 preload 列表不含 `qrcode` / `subscription-share-dialog` /
+`subscription-age-dialog` 三个 chunk；215 文件 / 2292 用例全绿。
+
 ### 1.13.9（已完成）—— P2 批次①：卫生检查 + 调色板守护 + 状态点无障碍
 
 对应 [`docs/p2-hardening-plan.md`](p2-hardening-plan.md) 的 P2-D / P2-C / P2-F，方案与验收见该文件第 10 节「施工记录」。

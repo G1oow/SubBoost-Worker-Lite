@@ -37,6 +37,19 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.13.10",
+    date: "2026-12-14",
+    title: "管理端首屏拆包",
+    sections: [
+      {
+        label: "变更",
+        items: [
+          "管理端首屏只加载页面本身：分享弹窗、age 弹窗与二维码生成改成点开时才下载，React、图标、Radix 与拖拽引擎各自拆成可长期缓存的独立文件。首屏脚本从 909 KB 降到 473 KB（gzip 302 KB → 155 KB），移动端打开订阅页更快。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.13.9",
     date: "2026-12-14",
     title: "状态色令牌与状态点无障碍",

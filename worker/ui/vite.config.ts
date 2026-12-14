@@ -40,6 +40,24 @@ export default defineConfig({
   build: {
     outDir: path.resolve(configDir, "../dist"),
     emptyOutDir: true,
+    // 只有一个入口时，默认把所有依赖塞进同一个 chunk（管理端曾接近 900 KB）。
+    // 按依赖分组拆开：React / Radix 变化少、可以长缓存；二维码只在打开分享弹窗时才需要。
+    // 拖拽引擎仍随首屏加载（「按下即拖」的直觉不能被网络往返打断），但独立成 chunk，
+    // 后续要按需启用时不用再改这里。
+    // 注意：vite 8 用 rolldown，`manualChunks` 已废弃，等价写法是 output.codeSplitting.groups。
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: "react", test: /node_modules[\\/](?:react|react-dom|scheduler)[\\/]/, priority: 30 },
+            { name: "radix", test: /node_modules[\\/]@radix-ui[\\/]/, priority: 20 },
+            { name: "dnd-kit", test: /node_modules[\\/]@dnd-kit[\\/]/, priority: 20 },
+            { name: "icons", test: /node_modules[\\/]lucide-react[\\/]/, priority: 25 },
+            { name: "qrcode", test: /node_modules[\\/]qrcode\.react[\\/]/, priority: 20 },
+          ],
+        },
+      },
+    },
   },
   server: {
     proxy: {
