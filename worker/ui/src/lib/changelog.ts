@@ -37,6 +37,19 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.13.17",
+    date: "2026-12-14",
+    title: "构建依赖安全升级",
+    sections: [
+      {
+        label: "变更",
+        items: [
+          "构建工具 Vite 升到 8.3.7，避开开发服务器上的远程代码执行漏洞（`CVE-2026-140097`）。线上 Worker 与静态资源不经过开发服务器，本次不发新功能，也不需要任何操作。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.13.16",
     date: "2026-12-14",
     title: "订阅选择改用滑块",
