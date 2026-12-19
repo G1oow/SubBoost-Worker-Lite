@@ -1,7 +1,7 @@
 import { isRenameKey, nodeRenameKey } from "../node-rename-key";
 import { MONITOR_SERVER_ID_KEY } from "./monitor-traffic-nodes";
 import { getNodeOriginName } from "./node-source-state";
-import { isSubscriptionInfoNodeName } from "./info-node-name";
+import { infoNodeKeyCore, isSubscriptionInfoNodeName } from "./info-node-name";
 import type { ParsedNode } from "../types/node";
 
 /**
@@ -51,7 +51,8 @@ export function monitorServerIdOf(node: ParsedNode): string {
  *
  * 监控节点优先用上游服务器 id：节点名里带流量数字，源每次刷新都会变
  * （`69.9G` → `70.1G`），拿名字当身份会让改名与排序在刷新后全部失配。
- * 没有服务器 id 时退回「原名 + 指纹」——旧快照与手工构造的节点仍能逐台区分。
+ * 没有服务器 id 时退回「名称主体 + 指纹」——主体去掉会变的流量数字与剩余天数
+ * （第三方订阅里带流量/天数的信息节点），稳定部分仍能逐台区分。
  *
  * 名称取「源里的原名」（`_originName`）而不是当前显示名：改名不改变身份，
  * 否则改完名排序条目与改名表键立刻失配，排序丢失、第二次改名变成新增一条。
@@ -61,7 +62,9 @@ export function nodeOrderEntry(node: ParsedNode): string {
   if (serverId) return `${MONITOR_ENTRY_PREFIX}${serverId}`;
   const key = nodeRenameKey(node);
   const name = getNodeOriginName(node).trim();
-  return isSubscriptionInfoNodeName(name) ? `${name}${NODE_ORDER_ENTRY_SEPARATOR}${key}` : key;
+  return isSubscriptionInfoNodeName(name)
+    ? `${infoNodeKeyCore(name)}${NODE_ORDER_ENTRY_SEPARATOR}${key}`
+    : key;
 }
 
 /** 校验并清理顺序表：非条目字符串、重复项一律丢弃，超长截断。 */

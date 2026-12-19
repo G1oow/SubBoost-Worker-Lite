@@ -373,7 +373,17 @@ export function SourcesPanel({
     }
     try {
       const data = await onLoadNodes(source.id);
-      setNodesDialog((current) => (current ? { ...current, loading: false, data } : current));
+      setNodesDialog((current) =>
+        current
+          ? {
+              ...current,
+              loading: false,
+              data,
+              // 服务端已按当前快照把旧口径的改名键迁到稳定键，编辑框跟着它取值才不会显示空
+              renames: { ...data.source.nodeRenames },
+            }
+          : current
+      );
     } catch (err) {
       setNodesDialog((current) =>
         current

@@ -57,11 +57,11 @@ describe("isNodeOrderEntry", () => {
 });
 
 describe("nodeOrderEntry", () => {
-  it("uses the content key for proxy nodes and name + key for information nodes", () => {
+  it("uses the content key for proxy nodes and name core + key for information nodes", () => {
     expect(nodeOrderEntry(node("香港 01"))).toBe(nodeRenameKey(node("香港 01")));
     const info = { name: "🇸🇬 SG 演示 ｜ 67.7G/250G", type: "direct" } as ParsedNode;
     expect(nodeOrderEntry(info)).toBe(
-      `🇸🇬 SG 演示 ｜ 67.7G/250G${NODE_ORDER_ENTRY_SEPARATOR}${nodeRenameKey(info)}`
+      `🇸🇬 SG 演示${NODE_ORDER_ENTRY_SEPARATOR}${nodeRenameKey(info)}`
     );
   });
 
@@ -72,8 +72,24 @@ describe("nodeOrderEntry", () => {
       _originName: "🇸🇬 SG 演示 ｜ 67.7G/250G",
     } as unknown as ParsedNode;
     expect(nodeOrderEntry(renamed)).toBe(
-      `🇸🇬 SG 演示 ｜ 67.7G/250G${NODE_ORDER_ENTRY_SEPARATOR}${nodeRenameKey(renamed)}`
+      `🇸🇬 SG 演示${NODE_ORDER_ENTRY_SEPARATOR}${nodeRenameKey(renamed)}`
     );
+  });
+
+  it("ignores traffic and remaining-day numbers so refresh keeps the same entry", () => {
+    const first = {
+      name: "GreenCloud-日本软银-300G-年付 | 📊111.52GB|⏳343D",
+      type: "direct",
+    } as unknown as ParsedNode;
+    const refreshed = {
+      name: "GreenCloud-日本软银-300G-年付 | 📊113.02GB|⏳342D",
+      type: "direct",
+    } as unknown as ParsedNode;
+    expect(nodeOrderEntry(refreshed)).toBe(nodeOrderEntry(first));
+
+    const sg = { name: "🇸🇬 SG 演示 01 ｜ 67.7G/250G", type: "direct" } as ParsedNode;
+    const hk = { name: "🇭🇰 HK 演示 02 ｜ 9.4G/1T", type: "direct" } as ParsedNode;
+    expect(nodeOrderEntry(sg)).not.toBe(nodeOrderEntry(hk));
   });
 
   it("prefers the monitor server id, which survives traffic refreshes", () => {

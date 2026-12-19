@@ -302,8 +302,9 @@ export type UpdateCheckRecord = {
 };
 
 /**
- * 节点显示名覆盖表：key 由 nodeRenameKey(node) 生成（节点内容指纹，不含名称），
- * value 是用户为这个节点设置的显示名。保存后立即作用于订阅生成与节点列表。
+ * 节点显示名覆盖表：key 由 `nodeOrderEntry(node)` 生成——普通节点是内容指纹，
+ * 信息节点另带归一化名称主体（去掉会变的流量数字与剩余天数），value 是用户为这个节点
+ * 设置的显示名。保存后立即作用于订阅生成与节点列表。
  */
 export type NodeRenames = Record<string, string>;
 
@@ -311,8 +312,8 @@ export type NodeSummary = {
   // 稳定的节点标识（内容指纹哈希），供链式代理等按内容匹配的逻辑使用
   key: string;
   /**
-   * 改名表的键（`nodeOrderEntry`）：普通节点等于 `key`，监控信息节点是「原名 + 指纹」。
-   * 信息节点指纹完全相同，只有用这个键才能逐台命名；前端改名编辑器回写时必须用它。
+   * 改名表的键（`nodeOrderEntry`）：普通节点等于 `key`；监控节点用 `monitor:<服务器 id>`，
+   * 其他信息节点用「归一化名称主体 + 指纹」。前端改名编辑器回写时必须用它。
    */
   renameKey: string;
   // 最终展示名（已应用重命名）

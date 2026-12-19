@@ -42,7 +42,13 @@ import {
   type PipelineDeps,
 } from "./pipeline";
 import { buildDashboardStats } from "./dashboard";
-import { collectNodeSummaries, countRenamedNodes, resolveNodeNames, sanitizeNodeRenames } from "./node-renames";
+import {
+  canonicalizeNodeRenames,
+  collectNodeSummaries,
+  countRenamedNodes,
+  resolveNodeNames,
+  sanitizeNodeRenames,
+} from "./node-renames";
 import { ensureIpCountryReady } from "@subboost/core/geo/ip-country";
 import { monitorServerIdOf, nodeOrderEntry } from "@subboost/core/subscription/node-order";
 import { monitorNameCore } from "@subboost/core/subscription/info-node-name";
@@ -817,19 +823,21 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
     }
 
     await ensureIpCountryReady();
+    // 旧口径的改名键（完整名称 + 指纹）按当前快照迁到稳定键：编辑框按稳定键取值才不会显示空
+    const renames = canonicalizeNodeRenames(nodes, source.nodeRenames);
     return json({
       source: {
         id: source.id,
         name: source.name,
         kind: source.kind,
         enabled: source.enabled,
-        nodeRenames: source.nodeRenames ?? {},
+        nodeRenames: renames ?? {},
         nodeNameTemplate: source.nodeNameTemplate ?? "",
       },
       fetchedAt: snapshot?.fetchedAt ?? null,
       nodeCount: nodes.length,
-      renamedCount: countRenamedNodes(nodes, source.nodeRenames, source.nodeNameTemplate, source.name),
-      nodes: collectNodeSummaries(nodes, source.nodeRenames, source.nodeNameTemplate, source.name),
+      renamedCount: countRenamedNodes(nodes, renames, source.nodeNameTemplate, source.name),
+      nodes: collectNodeSummaries(nodes, renames, source.nodeNameTemplate, source.name),
       parseErrors,
     });
   }
