@@ -1494,6 +1494,50 @@ describe("监控源（kind: monitor）", () => {
     expect(names).toContain("剩余流量：B 200 GB");
   });
 
+  it("旧快照里的 direct 监控信息节点在输出时也换成占位 ss", async () => {
+    const [source] = await h.store.saveSources([
+      {
+        name: "监控",
+        kind: "monitor",
+        monitorConfig: { baseUrl: "https://monitor.example.com" },
+      },
+    ]);
+    // 升级前刷新写下的快照：节点体还是 type: direct
+    await h.store.putSnapshot({
+      sourceId: source.id,
+      nodes: [
+        {
+          name: "香港 01 ｜ 100G/1T",
+          type: "direct",
+          _monitorServerId: "a",
+          _monitorName: "香港 01",
+          _monitorUsed: "100G",
+          _monitorTotal: "1T",
+          _monitorTrafficTail: "100G/1T",
+        } as unknown as ParsedNode,
+      ],
+      nodeCount: 1,
+      fetchedAt: new Date().toISOString(),
+      parseErrors: [],
+    });
+    const { token } = await h.store.createSubscription({ name: "s", sourceIds: [source.id] });
+    const result = await getOrGenerateSubscription(h.deps, token);
+    expect(result.kind).toBe("ok");
+    if (result.kind !== "ok") return;
+
+    const parsed = yaml.load(result.cache.yaml) as {
+      proxies: Array<Record<string, unknown>>;
+    };
+    expect(parsed.proxies[0]).toMatchObject({
+      name: "香港 01 ｜ 100G/1T",
+      type: "ss",
+      server: "127.0.0.1",
+      port: 1,
+      cipher: "aes-128-gcm",
+    });
+    expect(result.cache.yaml).not.toContain("type: direct");
+  });
+
   it("生成信息节点且不产生 subscription-userinfo", async () => {
     h.deps.fetchText = monitorFetch([
       { id: "a", name: "香港 01", traffic_limit: "1000", net_rx_monthly: 100 * 1024 ** 3 },
@@ -1641,11 +1685,14 @@ describe("监控源（kind: monitor）", () => {
     if (result.kind !== "ok") return;
 
     const parsed = yaml.load(result.cache.yaml) as {
-      proxies: Array<{ name: string }>;
+      proxies: Array<{ name: string; type?: string }>;
       "proxy-groups": Array<{ name: string; proxies: string[] }>;
     };
-    const infoName = parsed.proxies.find((node) => node.name.includes("｜"))?.name;
+    const infoProxy = parsed.proxies.find((node) => node.name.includes("｜"));
+    const infoName = infoProxy?.name;
     expect(infoName).toBeTruthy();
+    // Karing / NekoBox / Routa 等 sing-box 内核客户端不认 type: direct
+    expect(infoProxy?.type).toBe("ss");
 
     // 信息节点必须出现在「节点选择」里：mihomo 只把组成员暴露给用户，不在任何组内的
     // proxies 条目在客户端节点列表里看不到（只有 API 的 GLOBAL 组能看到）。

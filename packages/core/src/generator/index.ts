@@ -45,6 +45,7 @@ import { collectDnsPolicyEntries, configToYaml } from "./yaml";
 import { isMihomoSupportedProxyNode, normalizeMihomoVlessForGeneration } from "../mihomo/proxy-sanitizer";
 import { getValidDialerRelayGroupNames } from "../subscription/dialer-relay-group-names";
 import { activeProxyChains, resolveProxyChains, type ResolvedProxyChain } from "../subscription/chain-nodes";
+import { toClientCompatibleInfoNode } from "../subscription/info-node-placeholder";
 import { chooseFallbackPolicyTarget, uniquePolicyTargets, withBuiltinPolicyTargets } from "./policy-targets";
 import { resolveGroupListenerEntries, type GroupListenerTargetResolution } from "./group-listeners";
 
@@ -660,7 +661,7 @@ function buildRules(context: GenerationContext, chains: ChainStage, groups: Prox
       ...groups.map((group) => group.name),
       ...proxyProviderNames,
     ])
-  );
+  ).map((node) => toClientCompatibleInfoNode(node));
 
   const availablePolicyTargets = withBuiltinPolicyTargets([
     ...groups.map((group) => group.name),

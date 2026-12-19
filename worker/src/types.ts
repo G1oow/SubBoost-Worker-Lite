@@ -238,7 +238,7 @@ export type CacheRecord = {
   /**
    * v2ray 系分享链接订阅正文（`?format=b64`）：一行一个 `ss://` / `vmess://` / … 链接，
    * 整体 Base64。生成时与 YAML 一起算好，保证两路输出永远是同一批节点。
-   * 一个节点都表达不了（wireguard / 占位 direct 等）时是空串，路由层据此回 503。
+   * 一个节点都表达不了（wireguard / 占位信息节点等）时是空串，路由层据此回 503。
    */
   shareLinks?: string;
   /**

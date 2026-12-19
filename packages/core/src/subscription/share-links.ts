@@ -10,9 +10,12 @@
  * - 名称一律 `encodeURIComponent`（fragment 里 `#` 与空格必须编码）。
  * - `ss://` 的 userinfo 用标准 base64 并去掉 `=` 填充（SIP002 + v2rayN `ToUri` 的写法）。
  * - 无法表达的节点（wireguard / snell / mieru / direct、socks4、socks5+TLS 等）返回 null，由调用方跳过。
+ * - 信息节点占位（监控源流量 / 空订阅提示，见 `info-node-placeholder`）只用于在 Clash
+ *   客户端展示文本，即使内部是 ss 也不导出，避免 v2ray 系客户端里多出连不上的假节点。
  */
 import type { ParsedNode } from "@subboost/core/types/node";
 import { normalizeCertificateFingerprint } from "@subboost/core/mihomo/certificate-fingerprint";
+import { isInfoNodePlaceholder } from "./info-node-placeholder";
 
 /** 分享链接的协议集合：与 `FmtHandler.ResolveConfig` 认识的 scheme 保持一致 */
 export type ShareLinkScheme = "ss" | "ssr" | "vmess" | "vless" | "trojan" | "hysteria2" | "tuic" | "socks" | "http" | "https";
@@ -556,6 +559,7 @@ function buildTuicLink(node: Record<string, unknown>, name: string): string {
  */
 export function buildNodeShareLink(node: ParsedNode | Record<string, unknown>): string | null {
   const record = node as Record<string, unknown>;
+  if (isInfoNodePlaceholder(record)) return null;
   const type = readString(record.type).toLowerCase();
   // 名称保持原文：URI 的 fragment 由各构造器编码，vmess 的 `ps` 直接写原文（JSON 自带 UTF-8）
   const name = readString(record.name) || readString(record.server) || "节点";
