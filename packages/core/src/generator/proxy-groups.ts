@@ -209,10 +209,10 @@ function createGroupBuildContext(options: ProxyGroupGenerateOptions): GroupBuild
   /**
    * 🚀 节点选择 用的全量列表（含信息节点）。
    *
-   * 信息节点是 `direct` 类型、只承载文本（「剩余流量：…」/「当前订阅暂无绑定源」），
-   * 不能让它们参与测速与业务分流，但**必须**出现在某个组里：mihomo 只把组内成员
-   * 暴露给用户，不在任何组里的 proxies 条目只在 API 的 GLOBAL 里可见，客户端节点
-   * 列表看不到。所以业务组用 memberNames，这个组用全量。
+   * 信息节点只承载文本（「剩余流量：…」/「当前订阅暂无绑定源」），输出时换成通用占位 ss
+   * （见 `subscription/info-node-placeholder`），不能让它们参与测速与业务分流，但**必须**
+   * 出现在某个组里：mihomo 只把组内成员暴露给用户，不在任何组里的 proxies 条目只在 API
+   * 的 GLOBAL 里可见，客户端节点列表看不到。所以业务组用 memberNames，这个组用全量。
    */
   const allMemberNames = chainAwareNames(nodeNames);
   const availableMemberNames = fallbackTargets(
