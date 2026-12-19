@@ -3,6 +3,7 @@ import type { ParsedNode } from "@subboost/core/types/node";
 import { nodeOrderEntry, NODE_ORDER_ENTRY_SEPARATOR } from "@subboost/core/subscription/node-order";
 import {
   applyNodeRenames,
+  canonicalizeNodeRenames,
   collectNodeSummaries,
   countRenamedNodes,
   hashNodeKey,
@@ -180,6 +181,59 @@ describe("监控信息节点的逐台改名", () => {
     const node = info("🇸🇬 SG 演示 01 ｜ 67.7G/250G");
     const legacy = `${node.name}${NODE_ORDER_ENTRY_SEPARATOR}${nodeRenameKey(node)}`;
     expect(applyNodeRenames(node, { [legacy]: "旧键改名" }).name).toBe("旧键改名");
+  });
+
+  it("keeps renames across traffic and remaining-day changes", () => {
+    const first = info("GreenCloud-日本软银-300G-年付 | 📊111.52GB|⏳343D");
+    const refreshed = info("GreenCloud-日本软银-300G-年付 | 📊113.02GB|⏳342D");
+    const renames = { [nodeOrderEntry(first)]: "软银" };
+    expect(nodeOrderEntry(refreshed)).toBe(nodeOrderEntry(first));
+    expect(applyNodeRenames(refreshed, renames).name).toBe("软银");
+
+    const prefixFirst = info("剩余流量：111.52GB");
+    const prefixRefreshed = info("剩余流量：113.02GB");
+    expect(nodeOrderEntry(prefixRefreshed)).toBe(nodeOrderEntry(prefixFirst));
+    expect(
+      applyNodeRenames(prefixRefreshed, { [nodeOrderEntry(prefixFirst)]: "软银" }).name
+    ).toBe("软银");
+  });
+
+  it("recovers renames saved under old full-name keys after traffic refresh", () => {
+    const old = info("剩余流量：111.52GB");
+    const fresh = info("剩余流量：113.02GB");
+    const oldKey = `${old.name}${NODE_ORDER_ENTRY_SEPARATOR}${nodeRenameKey(old)}`;
+    const renames = { [oldKey]: "软银" };
+
+    expect(applyNodeRenames(fresh, renames).name).toBe("软银");
+    expect(countRenamedNodes([fresh], renames)).toBe(1);
+    expect(collectNodeSummaries([fresh], renames)[0]).toMatchObject({
+      name: "软银",
+      originName: "剩余流量：113.02GB",
+      renamed: true,
+      renameSource: "manual",
+    });
+
+    const migrated = canonicalizeNodeRenames([fresh], renames);
+    expect(migrated).toEqual({ [nodeOrderEntry(fresh)]: "软银" });
+    expect(applyNodeRenames(fresh, migrated).name).toBe("软银");
+
+    // 不同指纹的节点不能靠名称主体误认
+    const other = { name: "剩余流量：113.02GB", type: "direct", port: 8443 } as unknown as ParsedNode;
+    expect(applyNodeRenames(other, renames)).toBe(other);
+    // 不相关的旧键原样保留，不匹配任何条目时返回 undefined
+    const orphan = { [`旧节点${NODE_ORDER_ENTRY_SEPARATOR}${"0".repeat(16)}`]: "旧名" };
+    expect(canonicalizeNodeRenames([fresh], orphan)).toEqual(orphan);
+    expect(canonicalizeNodeRenames([fresh], undefined)).toBeUndefined();
+  });
+
+  it("prefers the canonical key when both canonical and legacy entries exist", () => {
+    const fresh = info("剩余流量：113.02GB");
+    const old = info("剩余流量：111.52GB");
+    const canonical = nodeOrderEntry(fresh);
+    const legacy = `${old.name}${NODE_ORDER_ENTRY_SEPARATOR}${nodeRenameKey(old)}`;
+    const renames = { [canonical]: "新名", [legacy]: "旧名" };
+    expect(applyNodeRenames(fresh, renames).name).toBe("新名");
+    expect(canonicalizeNodeRenames([fresh], renames)).toEqual({ [canonical]: "新名" });
   });
 });
 

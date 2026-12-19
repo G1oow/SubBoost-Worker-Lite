@@ -1,4 +1,4 @@
-import { isSubscriptionInfoNodeName } from "@subboost/core/subscription/info-node-name";
+import { infoNodeKeyCore, isSubscriptionInfoNodeName } from "@subboost/core/subscription/info-node-name";
 import { getNodeOriginName, getNodeSourceIds, ORIGIN_NAME_KEY } from "@subboost/core/subscription/node-source-state";
 import { applyNodeNameTemplate } from "@subboost/core/node-name-template";
 import {
@@ -36,17 +36,59 @@ import {
 /**
  * 读改名时用的键。
  *
- * 监控节点现在用 `monitor:<服务器 id>`，更早的版本用「原名 + NUL + 指纹」。
- * 新键没有命中时回退到旧键，用户升级前的整源改名不会失效。
+ * 监控节点现在用 `monitor:<服务器 id>`；非监控的信息节点用「归一化名称主体 + 指纹」。
+ * 更早的版本用「完整原名 + NUL + 指纹」，而完整原名里带每次刷新都会变的流量数字与
+ * 剩余天数：新键没有命中时按指纹相同、名称主体一致回退到旧键，用户升级前保存的改名
+ * 不会失效，等下次在节点弹窗里保存时再迁移到稳定键。
  */
+function legacyInfoRenameKeys(node: ParsedNode, renames: NodeRenames): string[] {
+  const name = getNodeOriginName(node).trim();
+  if (!isSubscriptionInfoNodeName(name)) return [];
+  const key = nodeRenameKey(node);
+  const core = infoNodeKeyCore(name);
+  const out: string[] = [];
+  for (const savedKey of Object.keys(renames)) {
+    const separator = savedKey.lastIndexOf(NODE_ORDER_ENTRY_SEPARATOR);
+    if (separator <= 0) continue;
+    if (savedKey.slice(separator + 1) !== key) continue;
+    if (infoNodeKeyCore(savedKey.slice(0, separator)) !== core) continue;
+    out.push(savedKey);
+  }
+  return out;
+}
+
 function renameLookupKey(node: ParsedNode, renames?: NodeRenames): string {
   const entry = nodeOrderEntry(node);
   if (!renames || entry === "") return entry;
   if (renames[entry] !== undefined) return entry;
-  const name = getNodeOriginName(node).trim();
-  if (!isSubscriptionInfoNodeName(name)) return entry;
-  const legacy = `${name}${NODE_ORDER_ENTRY_SEPARATOR}${nodeRenameKey(node)}`;
-  return renames[legacy] !== undefined ? legacy : entry;
+  // 旧键里写的是当次刷新的完整名称（当时流量数字与现在不同）：靠指纹 + 名称主体认回来
+  const legacy = legacyInfoRenameKeys(node, renames);
+  return legacy.length > 0 ? legacy[0] : entry;
+}
+
+/**
+ * 把旧口径的改名键（完整名称 + 指纹）迁到当前稳定键。
+ *
+ * 只在旧键命中当前快照里的节点时改键（稳定键已有值时以稳定键为准，旧键删除）；
+ * 其余孤儿条目原样保留（可能属于暂时下线的节点，清理它们会让用户看不出已保存过哪些改名）。
+ * 结果没有任何条目时返回 undefined。
+ */
+export function canonicalizeNodeRenames(
+  nodes: readonly ParsedNode[],
+  renames?: NodeRenames
+): NodeRenames | undefined {
+  if (!renames) return undefined;
+  const out: NodeRenames = { ...renames };
+  for (const node of nodes) {
+    const canonical = nodeOrderEntry(node);
+    for (const legacyKey of legacyInfoRenameKeys(node, renames)) {
+      if (legacyKey === canonical) continue;
+      if (out[legacyKey] === undefined) continue;
+      if (out[canonical] === undefined) out[canonical] = out[legacyKey];
+      delete out[legacyKey];
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 export function applyNodeRenames(node: ParsedNode, renames?: NodeRenames): ParsedNode {

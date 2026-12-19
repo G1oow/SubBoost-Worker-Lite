@@ -2,7 +2,7 @@ import {
   NODE_ORDER_ENTRY_SEPARATOR,
   isNodeOrderEntry,
 } from "@subboost/core/subscription/node-order";
-import { isSubscriptionInfoNodeName } from "@subboost/core/subscription/info-node-name";
+import { infoNodeKeyCore, isSubscriptionInfoNodeName } from "@subboost/core/subscription/info-node-name";
 import { REGION_PRESETS, detectNodeRegion } from "@subboost/core/proxy-group-advanced";
 import type { CanvasNodeSummary } from "./types";
 
@@ -202,10 +202,10 @@ export function canvasNodeId(node: {
 }): string {
   // 后端算好的身份优先：监控节点用它携带的服务器 id，刷新流量或改名都不变
   if (node.renameKey) return node.renameKey;
-  // 用源里的原名而不是当前显示名：改名不改变卡片身份（与 core 的 nodeOrderEntry 同口径）
+  // 用源里原名的归一化主体而不是当前显示名：改名与流量数字变化都不改变卡片身份
   const name = (node.originName ?? node.name).trim();
   return isSubscriptionInfoNodeName(name)
-    ? `${name}${NODE_ORDER_ENTRY_SEPARATOR}${node.key}`
+    ? `${infoNodeKeyCore(name)}${NODE_ORDER_ENTRY_SEPARATOR}${node.key}`
     : node.key;
 }
 

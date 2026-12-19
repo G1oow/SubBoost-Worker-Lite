@@ -177,10 +177,10 @@ describe("rebuildCanvasOrder", () => {
 });
 
 describe("canvasNodeId", () => {
-  it("信息节点把名称算进身份，普通节点直接用内容指纹", () => {
+  it("信息节点把归一化名称算进身份，普通节点直接用内容指纹", () => {
     expect(canvasNodeId({ name: "香港 01", key: A })).toBe(A);
     expect(canvasNodeId({ name: "🇸🇬 SG 三网优化 ｜ 69.9G/250G", key: A })).toBe(
-      `🇸🇬 SG 三网优化 ｜ 69.9G/250G\u0000${A}`
+      `🇸🇬 SG 三网优化\u0000${A}`
     );
   });
 
@@ -191,7 +191,21 @@ describe("canvasNodeId", () => {
         originName: "🇸🇬 SG 三网优化 ｜ 69.9G/250G",
         key: A,
       })
-    ).toBe(`🇸🇬 SG 三网优化 ｜ 69.9G/250G\u0000${A}`);
+    ).toBe(`🇸🇬 SG 三网优化\u0000${A}`);
+  });
+
+  it("流量与剩余天数变化不改变卡片身份", () => {
+    expect(
+      canvasNodeId({
+        name: "GreenCloud-日本软银-300G-年付 | 📊111.52GB|⏳343D",
+        key: A,
+      })
+    ).toBe(
+      canvasNodeId({
+        name: "GreenCloud-日本软银-300G-年付 | 📊113.02GB|⏳342D",
+        key: A,
+      })
+    );
   });
 });
 

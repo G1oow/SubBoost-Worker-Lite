@@ -190,6 +190,37 @@ describe("source node renames", () => {
     expect(body.nodes[0]).toMatchObject({ name: "香港 01", originName: "NodeA", renamed: true });
   });
 
+  it("migrates old full-name info-node rename keys to stable keys", async () => {
+    const h = createHarness();
+    const text = "ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ@example.com:8388#剩余流量：111.52GB";
+    const saved = await saveSources(h, [{ name: "信息节点源", kind: "manual", manualText: text }]);
+    const sourceId = ((await saved.json()) as { sources: Array<{ id: string }> }).sources[0].id;
+
+    const preview = await route(apiRequest(`/api/sources/${sourceId}/nodes`), h.env, h.deps);
+    const node = ((await preview.json()) as { nodes: Array<{ key: string; originName: string }> }).nodes[0];
+    const legacyKey = `${node.originName}\u0000${node.key}`;
+    const stableKey = `剩余流量\u0000${node.key}`;
+
+    await saveSources(h, [
+      { id: sourceId, name: "信息节点源", kind: "manual", manualText: text, nodeRenames: { [legacyKey]: "软银" } },
+    ]);
+
+    const response = await route(apiRequest(`/api/sources/${sourceId}/nodes`), h.env, h.deps);
+    const body = (await response.json()) as {
+      renamedCount: number;
+      source: { nodeRenames: Record<string, string> };
+      nodes: Array<{ name: string; originName: string; renameKey: string; renamed: boolean }>;
+    };
+    expect(body.renamedCount).toBe(1);
+    expect(body.nodes[0]).toMatchObject({
+      name: "软银",
+      originName: node.originName,
+      renameKey: stableKey,
+      renamed: true,
+    });
+    expect(body.source.nodeRenames).toEqual({ [stableKey]: "软银" });
+  });
+
   it("returns 404 for an unknown source", async () => {
     const h = createHarness();
     const response = await route(apiRequest("/api/sources/missing/nodes"), h.env, h.deps);
