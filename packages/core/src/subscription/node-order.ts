@@ -1,4 +1,4 @@
-import { isRenameKey, nodeRenameKey } from "../node-rename-key";
+import { isRenameKey, legacyNodeRenameKey, nodeRenameKey } from "../node-rename-key";
 import { MONITOR_SERVER_ID_KEY } from "./monitor-traffic-nodes";
 import { getNodeOriginName } from "./node-source-state";
 import { infoNodeKeyCore, isSubscriptionInfoNodeName } from "./info-node-name";
@@ -95,15 +95,19 @@ export function applyNodeOrder<T extends ParsedNode>(nodes: T[], order: string[]
 
   const byEntry = new Map<string, T[]>();
   const byKey = new Map<string, T[]>();
+  const index = (map: Map<string, T[]>, key: string, node: T) => {
+    const group = map.get(key);
+    if (group) group.push(node);
+    else map.set(key, [node]);
+  };
   for (const node of nodes) {
-    const entry = nodeOrderEntry(node);
+    index(byEntry, nodeOrderEntry(node), node);
     const key = nodeRenameKey(node);
-    const entryGroup = byEntry.get(entry);
-    if (entryGroup) entryGroup.push(node);
-    else byEntry.set(entry, [node]);
-    const keyGroup = byKey.get(key);
-    if (keyGroup) keyGroup.push(node);
-    else byKey.set(key, [node]);
+    index(byKey, key, node);
+    // 升级前保存的条目用的是旧口径指纹（Reality 轮换字段参与计算）：一起登记，
+    // 命中的是同一张卡，`emitted` 保证不会被输出两次。
+    const legacyKey = legacyNodeRenameKey(node);
+    if (legacyKey) index(byKey, legacyKey, node);
   }
 
   const emitted = new Set<string>();

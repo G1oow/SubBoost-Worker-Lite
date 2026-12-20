@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { nodeRenameKey } from "../node-rename-key";
+import { legacyNodeRenameKey, nodeRenameKey } from "../node-rename-key";
 import type { ChainNodeRef, ProxyChain } from "../types/config";
 import type { ParsedNode } from "../types/node";
 import {
@@ -22,6 +22,34 @@ function ss(host: string, name: string, sourceIds: string[]): ParsedNode {
     password: "secret",
     _sourceIds: sourceIds,
   } as ParsedNode;
+}
+
+/** 2S-UI 风格的 VLESS + Reality 落地节点：servername 与 short-id 每次刷新都会轮换 */
+function realityNode(
+  name: string,
+  shortId: string,
+  spiderX: string,
+  sourceIds: string[]
+): ParsedNode {
+  return {
+    name,
+    type: "vless",
+    server: "203.0.113.30",
+    port: 443,
+    uuid: "11111111-1111-1111-1111-111111111111",
+    tls: true,
+    servername: `sni-${shortId}.example.com`,
+    sni: `sni-${shortId}.example.com`,
+    "client-fingerprint": "chrome",
+    flow: "xtls-rprx-vision",
+    network: "tcp",
+    "reality-opts": {
+      "public-key": "FAKE_PUBLIC_KEY_AAAAAAAAAAAAAAAA",
+      "short-id": shortId,
+      "_spider-x": spiderX,
+    },
+    _sourceIds: sourceIds,
+  } as unknown as ParsedNode;
 }
 
 const RELAY_SRC = "source-relay";
@@ -134,6 +162,40 @@ describe("resolveChainNodes", () => {
     );
     expect(picked.relay).toEqual([]);
     expect(picked.issues).toHaveLength(1);
+  });
+
+  it("Reality 节点轮换 servername / short-id 后链引用不失效（Issue #120）", () => {
+    const landing = realityNode("落地-Reality 演示", "0a1b", "/spider-a", [LANDING_SRC]);
+    const rotated = realityNode("落地-Reality 演示", "ffee", "/spider-b", [LANDING_SRC]);
+    const picked = resolveChainNodes(
+      { relayNodes: [], landingNodes: [ref(LANDING_SRC, landing)] },
+      [rotated]
+    );
+    expect(picked.landing).toEqual(["落地-Reality 演示"]);
+    expect(picked.issues).toEqual([]);
+  });
+
+  it("升级前保存的旧 Reality 指纹引用仍能命中", () => {
+    const rotated = realityNode("落地-Reality 演示", "ffee", "/spider-b", [LANDING_SRC]);
+    const legacyKey = legacyNodeRenameKey(rotated);
+    expect(legacyKey).not.toBeNull();
+    // 旧口径指纹与当前稳定指纹不同：模拟升级前保存的链引用
+    expect(legacyKey).not.toBe(nodeRenameKey(rotated));
+
+    const picked = resolveChainNodes(
+      { relayNodes: [], landingNodes: [{ sourceId: LANDING_SRC, nodeKey: legacyKey ?? "" }] },
+      [rotated]
+    );
+    expect(picked.landing).toEqual(["落地-Reality 演示"]);
+    expect(picked.issues).toEqual([]);
+
+    // 旧引用只在引用里指定的源上生效，别的源照样算失效
+    const otherSource = resolveChainNodes(
+      { relayNodes: [], landingNodes: [{ sourceId: RELAY_SRC, nodeKey: legacyKey ?? "" }] },
+      [rotated]
+    );
+    expect(otherSource.landing).toEqual([]);
+    expect(otherSource.issues.map((issue) => issue.reason)).toEqual(["missing-source"]);
   });
 });
 

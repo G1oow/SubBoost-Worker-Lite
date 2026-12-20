@@ -316,6 +316,14 @@ export type NodeSummary = {
    * 其他信息节点用「归一化名称主体 + 指纹」。前端改名编辑器回写时必须用它。
    */
   renameKey: string;
+  /**
+   * 升级前的指纹（旧口径，把 Reality 会轮换的 `servername` / `sni` / `reality-opts.short-id`
+   * 算进了内容）。只有带 Reality / xhttp 结构的节点、且新旧口径确实算出不同键时才有值。
+   *
+   * 用途：升级前保存的改名条目、排序条目、链引用用的是这个键，管理端靠它把这些旧条目
+   * 认回当前节点（Issue #120）。新写入一律用 `key` / `renameKey`。
+   */
+  legacyKey?: string;
   // 最终展示名（已应用重命名）
   name: string;
   // 解析出来的原始名称（未应用重命名）

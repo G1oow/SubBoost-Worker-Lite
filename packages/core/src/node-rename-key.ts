@@ -46,3 +46,24 @@ export function isRenameKey(value: unknown): value is string {
 export function nodeRenameKey(node: ParsedNode): string {
   return hashNodeKey(buildNodeContentKey(node));
 }
+
+/**
+ * 升级前的节点指纹（旧口径）。
+ *
+ * 1.13.19 及更早把 `servername` / `sni` / `reality-opts.short-id` 算进指纹，机场轮换一次
+ * 这些字段，同一台机器就换了键，已保存的别名、排序与链引用全部失配（Issue #120）。
+ * 现在 `nodeRenameKey` 用稳定口径，这里按旧口径再算一遍，供调用方做兼容回退：
+ * 只有真的能算出不同键（即节点带 Reality / xhttp 结构）时才返回值，其余一律 `null`。
+ */
+export function legacyNodeRenameKey(node: ParsedNode): string | null {
+  const record = node as unknown as Record<string, unknown>;
+  const hasObjectField = (key: string): boolean => {
+    const value = record[key];
+    return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+  };
+  // 快速路径：与 Reality 轮换无关的节点不可能出现旧键，省掉一次完整序列化
+  if (!hasObjectField("reality-opts") && !hasObjectField("xhttp-opts")) return null;
+  const stable = nodeRenameKey(node);
+  const exact = hashNodeKey(buildNodeContentKey(node, { includeRealityRotation: true }));
+  return exact === stable ? null : exact;
+}

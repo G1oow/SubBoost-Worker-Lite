@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { nodeRenameKey } from "../node-rename-key";
+import { legacyNodeRenameKey, nodeRenameKey } from "../node-rename-key";
 import type { ParsedNode } from "../types/node";
 import { MAX_NODE_ORDER_ENTRIES, applyNodeOrder, normalizeNodeOrder, nodeOrderEntry, isNodeOrderEntry, NODE_ORDER_ENTRY_SEPARATOR } from "./node-order";
 
@@ -190,5 +190,108 @@ describe("applyNodeOrder", () => {
       "🇸🇬 SG 演示 01 ｜ 67.7G/250G",
       "🇭🇰 HK 演示 02 ｜ 9.4G/1T",
     ]);
+  });
+});
+
+describe("applyNodeOrder / Reality 轮换（Issue #120）", () => {
+  /** 2S-UI 风格 VLESS + Reality 节点：servername 与 short-id 每次刷新都轮换 */
+  const reality = (name: string, shortId: string, port = 443): ParsedNode =>
+    ({
+      name,
+      type: "vless",
+      server: "203.0.113.40",
+      port,
+      uuid: "11111111-1111-1111-1111-111111111111",
+      tls: true,
+      servername: `sni-${shortId}.example.com`,
+      sni: `sni-${shortId}.example.com`,
+      "client-fingerprint": "chrome",
+      flow: "xtls-rprx-vision",
+      network: "tcp",
+      "reality-opts": {
+        "public-key": "FAKE_PUBLIC_KEY_AAAAAAAAAAAAAAAA",
+        "short-id": shortId,
+        "_spider-x": `/spider-${shortId}`,
+      },
+    }) as unknown as ParsedNode;
+
+  it("keeps the order after servername and short-id rotate", () => {
+    const stored = reality("Reality 演示 01", "0a1b");
+    const other = reality("Reality 演示 02", "ccdd", 8443);
+    const rotated = reality("Reality 演示 01", "ffee");
+    // 升级时保存的是轮换前的指纹，刷新后节点已经换了 servername / short-id
+    const next = applyNodeOrder([other, rotated], [nodeRenameKey(stored), nodeRenameKey(other)]);
+    expect(next.map((item) => item.name)).toEqual(["Reality 演示 01", "Reality 演示 02"]);
+  });
+
+  it("keeps pre-upgrade fingerprints in the saved order working", () => {
+    const rotated = reality("Reality 演示 01", "ffee");
+    const other = reality("Reality 演示 02", "ccdd", 8443);
+    const legacyKey = legacyNodeRenameKey(rotated);
+    expect(legacyKey).not.toBeNull();
+    expect(legacyKey).not.toBe(nodeRenameKey(rotated));
+
+    // 旧条目命中时节点只输出一次（不会被「按旧键命中」和「未命中追加」算两遍）
+    const next = applyNodeOrder([other, rotated], [legacyKey ?? ""]);
+    expect(next.map((item) => item.name)).toEqual(["Reality 演示 01", "Reality 演示 02"]);
+  });
+
+  it("still treats a non-Reality node whose servername changed as a different node", () => {
+    const tls = (servername: string, name: string): ParsedNode =>
+      ({
+        name,
+        type: "vless",
+        server: "tls.example.com",
+        port: 443,
+        uuid: "11111111-1111-1111-1111-111111111111",
+        tls: true,
+        servername,
+        network: "ws",
+      }) as unknown as ParsedNode;
+    const before = tls("a.example.com", "TLS 演示 01");
+    const after = tls("b.example.com", "TLS 演示 01");
+    // 普通 TLS 节点的 servername 是真实身份字段：指纹不同，也没有旧口径可回退
+    expect(nodeRenameKey(after)).not.toBe(nodeRenameKey(before));
+    expect(legacyNodeRenameKey(after)).toBeNull();
+    const nodes = [after];
+    // 旧条目指向的是另一台机器，命中不了，节点顺序原样返回
+    expect(applyNodeOrder(nodes, [nodeRenameKey(before)])).toBe(nodes);
+  });
+
+  it("keeps a pre-upgrade fingerprint for a node whose Reality block lives under xhttp-opts", () => {
+    // 只有 xhttp-opts["download-settings"].reality-opts、没有顶层 reality-opts 的形态：
+    // legacyNodeRenameKey 的快速路径必须把 xhttp-opts 算进去，否则这类节点的旧条目会静默失配。
+    const xhttp = (shortId: string): ParsedNode =>
+      ({
+        name: "XHTTP 演示 01",
+        type: "vless",
+        server: "203.0.113.40",
+        port: 443,
+        uuid: "11111111-1111-1111-1111-111111111111",
+        tls: true,
+        network: "xhttp",
+        "xhttp-opts": {
+          path: "/demo",
+          "download-settings": {
+            servername: "dl-a.example.com",
+            "reality-opts": { "public-key": "FAKE_DOWNLOAD_PUBLIC_KEY", "short-id": shortId },
+          },
+        },
+      }) as unknown as ParsedNode;
+
+    // 未轮换的快照上：旧口径键与稳定键不同，且能命中同一张卡（只输出一次）
+    const node = xhttp("ffee");
+    const legacyKey = legacyNodeRenameKey(node);
+    expect(legacyKey).not.toBeNull();
+    expect(legacyKey).not.toBe(nodeRenameKey(node));
+    const next = applyNodeOrder([node], [legacyKey ?? ""]);
+    expect(next.map((item) => item.name)).toEqual(["XHTTP 演示 01"]);
+
+    // 旧口径键同样跟着当前字段算：再轮换一次后它与稳定键一起变化，旧条目只能靠
+    // 「刷新前的那一次」命中——这正是改名需要重新保存一次的原因（见 changelog）。
+    const rotated = xhttp("0a1b");
+    expect(legacyNodeRenameKey(rotated)).not.toBe(legacyKey);
+    // 但稳定键始终不变，轮换不影响节点身份
+    expect(nodeRenameKey(rotated)).toBe(nodeRenameKey(node));
   });
 });

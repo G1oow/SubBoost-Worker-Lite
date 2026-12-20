@@ -584,3 +584,78 @@ describe("状态文案", () => {
     expect(chains[0].relayNodes).toEqual([]);
   });
 });
+
+describe("Issue #120：旧 Reality 指纹引用兼容", () => {
+  const LEGACY_RELAY = "eeeeeeeeeeeeeeee";
+
+  /** s1 里的节点带旧口径指纹：升级前保存的引用用的是它 */
+  const legacyLoadNodes = async (sourceId: string): Promise<SourceNodesResponse> => ({
+    source: { id: sourceId, name: "示例源 A", kind: "manual", enabled: true, nodeRenames: {} },
+    fetchedAt: "2026-10-01T00:00:00.000Z",
+    nodeCount: 2,
+    renamedCount: 0,
+    nodes: [
+      {
+        key: "key-relay",
+        legacyKey: LEGACY_RELAY,
+        name: "节点 key-relay",
+        originName: "原 key-relay",
+        type: "vless",
+        server: "192.0.2.10",
+        port: 443,
+        renamed: false,
+      },
+      {
+        key: "key-landing",
+        name: "节点 key-landing",
+        originName: "原 key-landing",
+        type: "ss",
+        server: "192.0.2.11",
+        port: 8388,
+        renamed: false,
+      },
+    ],
+    parseErrors: [],
+  });
+
+  const legacyConfig: Record<string, unknown> = {
+    proxyChains: [
+      {
+        id: "c1",
+        name: "落地美国",
+        relayNodes: [{ sourceId: "s1", nodeKey: LEGACY_RELAY }],
+        landingNodes: [],
+      },
+    ],
+  };
+
+  it("旧指纹引用仍能解析出节点名，不显示「引用已失效」", async () => {
+    const { container } = renderSection({
+      config: legacyConfig,
+      onLoadNodes: legacyLoadNodes,
+      previewChains: [previewChain({ id: "c1", relayCount: 1 })],
+    });
+    expandCard(cards(container)[0]);
+    const relay = sidePanel(cards(container)[0], "① 前置（中转节点）");
+    await waitFor(() => expect(relay.queryByText("引用已失效")).toBeNull());
+    expect(relay.getAllByText("节点 key-relay").length).toBeGreaterThan(0);
+  });
+
+  it("在列表里点旧指纹选中的节点时按旧键移除", async () => {
+    const changes: Record<string, unknown>[] = [];
+    const { container } = renderSection({
+      config: legacyConfig,
+      onLoadNodes: legacyLoadNodes,
+      previewChains: [previewChain({ id: "c1", relayCount: 1 })],
+      onChange: (next) => changes.push(next),
+    });
+    expandCard(cards(container)[0]);
+    const relay = sidePanel(cards(container)[0], "① 前置（中转节点）");
+
+    // 列表项按 legacyKey 命中已选状态：点一次就是移除，用的是旧键
+    const item = await relay.findByRole("button", { name: /key-relay/u, pressed: true });
+    fireEvent.click(item);
+    const chains = (changes.at(-1)?.proxyChains ?? []) as Array<{ relayNodes: unknown[] }>;
+    expect(chains[0].relayNodes).toEqual([]);
+  });
+});

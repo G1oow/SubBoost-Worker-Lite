@@ -84,13 +84,18 @@ export function writeNodeOrder(
 export function mergeOrderWithCanvas(
   savedOrder: string[],
   canvasOrder: string[],
-  loadedNodes: Array<{ id: string; key: string }> = []
+  loadedNodes: Array<{ id: string; key: string; legacyKey?: string }> = []
 ): string[] {
   const canvasEntries = readEntryList(canvasOrder);
   const canvasSet = new Set(canvasEntries);
   const idByKey = new Map<string, string>();
+  const rememberKey = (key: string, id: string) => {
+    if (!idByKey.has(key)) idByKey.set(key, id);
+  };
   for (const node of loadedNodes) {
-    if (!idByKey.has(node.key)) idByKey.set(node.key, node.id);
+    rememberKey(node.key, node.id);
+    // 升级前保存的条目用的是旧口径指纹（Reality 轮换字段参与计算）：同样指向这张卡
+    if (node.legacyKey) rememberKey(node.legacyKey, node.id);
   }
   /** 条目在画布上对应的卡片 id；null 表示这次没显示 */
   const canvasAnchor = (entry: string): string | null => {
@@ -228,7 +233,7 @@ export function canvasOrderToEntries(displayOrder: string[]): string[] {
  */
 export function rebuildCanvasOrder(
   current: string[],
-  loadedNodes: Array<{ id: string; key: string }>,
+  loadedNodes: Array<{ id: string; key: string; legacyKey?: string }>,
   savedOrder: string[]
 ): string[] {
   const byId = new Set<string>();
@@ -236,9 +241,13 @@ export function rebuildCanvasOrder(
   const loadedIds: string[] = [];
   for (const node of loadedNodes) {
     byId.add(node.id);
-    const group = idsByKey.get(node.key);
-    if (group) group.push(node.id);
-    else idsByKey.set(node.key, [node.id]);
+    const rememberKey = (key: string) => {
+      const group = idsByKey.get(key);
+      if (group) group.push(node.id);
+      else idsByKey.set(key, [node.id]);
+    };
+    rememberKey(node.key);
+    if (node.legacyKey) rememberKey(node.legacyKey);
     loadedIds.push(node.id);
   }
 

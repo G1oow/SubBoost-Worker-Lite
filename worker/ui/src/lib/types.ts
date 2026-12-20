@@ -142,6 +142,14 @@ export type NodeSummary = {
    * 其他信息节点是「归一化名称主体 + 指纹」。信息节点指纹可能相同，编辑器必须用这个字段。
    */
   renameKey?: string;
+  /**
+   * 升级前的指纹（旧口径，把 Reality 会轮换的 `servername` / `sni` / `reality-opts.short-id`
+   * 算进了内容）。只有带 Reality / xhttp 结构、且新旧口径确实算出不同键的节点才有值。
+   *
+   * 升级前保存的改名条目、排序条目与链引用用的是这个键：界面靠它把这些旧条目认回当前节点
+   * （Issue #120）。新写入一律用 `key` / `renameKey`。
+   */
+  legacyKey?: string;
   name: string;
   originName: string;
   type: string;

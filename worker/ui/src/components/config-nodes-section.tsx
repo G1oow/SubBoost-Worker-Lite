@@ -160,7 +160,12 @@ export function ConfigNodesSection({
   const loadedNodes = React.useMemo(() => response?.nodes ?? [], [response]);
   // 画布身份不等于内容指纹：监控信息节点指纹相同，一台服务器一张卡（见 canvasNodeId）
   const loadedRefs = React.useMemo(
-    () => loadedNodes.map((node) => ({ id: canvasNodeId(node), key: node.key })),
+    () =>
+      loadedNodes.map((node) => ({
+        id: canvasNodeId(node),
+        key: node.key,
+        ...(node.legacyKey ? { legacyKey: node.legacyKey } : {}),
+      })),
     [loadedNodes]
   );
   const loadedSignature = loadedRefs.map((ref) => ref.id).join(",");
@@ -219,9 +224,14 @@ export function ConfigNodesSection({
   };
 
   const handleReset = async () => {
-    // 旧格式的纯指纹条目在画布上表现为「该指纹对应的卡片」，同样算已显示
+    // 旧格式的纯指纹条目在画布上表现为「该指纹对应的卡片」，同样算已显示；
+    // Reality 节点升级前的旧指纹条目（legacyKey）也一样，不能算成隐藏条目。
     const loadedEntries = new Set(loadedRefs.map((ref) => ref.id));
-    const loadedKeys = new Set(loadedRefs.map((ref) => ref.key));
+    const loadedKeys = new Set<string>();
+    for (const ref of loadedRefs) {
+      loadedKeys.add(ref.key);
+      if (ref.legacyKey) loadedKeys.add(ref.legacyKey);
+    }
     const hiddenSaved = savedOrder.filter(
       (entry) => !loadedEntries.has(entry) && !loadedKeys.has(entry)
     ).length;

@@ -111,6 +111,23 @@ describe("mergeOrderWithCanvas", () => {
     ];
     expect(mergeOrderWithCanvas([A, B, C], [C, A], loaded)).toEqual([B, C, A]);
   });
+
+  it("升级前保存的 Reality 旧指纹条目命中同一张卡，不再插一遍（Issue #120）", () => {
+    const legacy = "e".repeat(16);
+    const loaded = [
+      { id: A, key: A, legacyKey: legacy },
+      { id: B, key: B },
+    ];
+    // 旧顺序里写的是轮换前的指纹：卡片已经在画布上，不能再当成隐藏条目插回去
+    expect(mergeOrderWithCanvas([legacy, B], [A, B], loaded)).toEqual([A, B]);
+    expect(mergeOrderWithCanvas([legacy], [B, A], loaded)).toEqual([B, A]);
+    // 没有 legacyKey 时旧条目仍然算「不在画布上」
+    expect(mergeOrderWithCanvas([legacy, B], [A, B], [{ id: A, key: A }, { id: B, key: B }])).toEqual([
+      A,
+      legacy,
+      B,
+    ]);
+  });
 });
 
 describe("applyVisibleOrder", () => {
@@ -173,6 +190,17 @@ describe("rebuildCanvasOrder", () => {
       { id: B, key: B },
     ];
     expect(rebuildCanvasOrder([], monitor, [`旧名字\u0000${A}`])).toEqual(["sg", "hk", B]);
+  });
+
+  it("升级前保存的 Reality 旧指纹条目落在同一张卡上（Issue #120）", () => {
+    const legacy = "e".repeat(16);
+    const loaded = [
+      { id: A, key: A, legacyKey: legacy },
+      { id: B, key: B },
+    ];
+    expect(rebuildCanvasOrder([], loaded, [legacy])).toEqual([A, B]);
+    // 旧条目不再额外产出一张卡
+    expect(rebuildCanvasOrder([B], loaded, [legacy, B])).toEqual([A, B]);
   });
 });
 

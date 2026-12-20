@@ -4,6 +4,9 @@ import { createStore } from "./store";
 import { MemoryKV } from "./test-utils/memory-kv";
 import type { PipelineDeps } from "./pipeline";
 import { resolveDefaultUserAgent } from "./sources";
+import { hashNodeKey } from "@subboost/core/node-rename-key";
+import { buildNodeContentKey } from "@subboost/core/node-identity";
+import type { ParsedNode } from "@subboost/core/types/node";
 
 const ADMIN_TOKEN = "test-admin-token";
 const ENCRYPTION_KEY = "router-nodes-test-key-0123456789";
@@ -783,5 +786,204 @@ describe("POST /api/monitor/servers", () => {
       h.deps
     );
     expect(response.status).toBe(400);
+  });
+});
+
+describe("Issue #120：刷新后 Reality 节点 ID 与别名保持稳定", () => {
+  const UUID = "11111111-1111-4111-8111-111111111111";
+
+  /** 2S-UI 风格的 VLESS + Reality 节点：刷新时会轮换 servername / short-id 与名字里的流量数字 */
+  function realityNode(patch: {
+    name?: string;
+    sni?: string;
+    shortId?: string;
+    originName?: string;
+    sourceId?: string;
+  } = {}): ParsedNode {
+    return {
+      name: patch.name ?? "Reality 演示节点 12.3G",
+      type: "vless",
+      server: "203.0.113.60",
+      port: 443,
+      uuid: UUID,
+      encryption: "none",
+      tls: true,
+      servername: patch.sni ?? "sni-a.example.com",
+      "client-fingerprint": "chrome",
+      flow: "xtls-rprx-vision",
+      network: "tcp",
+      "reality-opts": {
+        "public-key": "FAKE_PUBLIC_KEY_AAAAAAAAAAAAAAAA",
+        "short-id": patch.shortId ?? "0a1b",
+      },
+      ...(patch.originName ? { _originName: patch.originName } : {}),
+      ...(patch.sourceId ? { _sourceIds: [patch.sourceId] } : {}),
+    } as unknown as ParsedNode;
+  }
+
+  async function seedSource(h: Harness): Promise<string> {
+    const saved = await saveSources(h, [
+      { name: "演示机场", kind: "manual", manualText: SS },
+    ]);
+    const sourceId = ((await saved.json()) as { sources: Array<{ id: string }> }).sources[0].id;
+    return sourceId;
+  }
+
+  async function putSnapshot(h: Harness, sourceId: string, node: ParsedNode): Promise<void> {
+    await h.store.putSnapshot({
+      sourceId,
+      nodes: [node],
+      nodeCount: 1,
+      fetchedAt: "2026-12-20T00:00:00.000Z",
+      parseErrors: [],
+    });
+  }
+
+  it("keeps the node id and the saved alias after the snapshot rotates", async () => {
+    const h = createHarness();
+    const sourceId = await seedSource(h);
+
+    await putSnapshot(
+      h,
+      sourceId,
+      realityNode({ originName: "Reality 演示节点 12.3G", sourceId })
+    );
+    const before = await route(apiRequest(`/api/sources/${sourceId}/nodes`), h.env, h.deps);
+    const beforeBody = (await before.json()) as {
+      nodes: Array<{ key: string; renameKey: string; legacyKey?: string; name: string }>;
+    };
+    const beforeKey = beforeBody.nodes[0].key;
+    const beforeRenameKey = beforeBody.nodes[0].renameKey;
+    expect(beforeBody.nodes[0].name).toBe("Reality 演示节点 12.3G");
+    // 旧口径指纹与稳定指纹不同：前端靠 legacyKey 认回升级前保存的条目
+    expect(beforeBody.nodes[0].legacyKey).toBeDefined();
+    expect(beforeBody.nodes[0].legacyKey).not.toBe(beforeKey);
+
+    // 保存别名（用弹窗回写的稳定键）
+    await saveSources(h, [
+      {
+        id: sourceId,
+        name: "演示机场",
+        kind: "manual",
+        manualText: SS,
+        nodeRenames: { [beforeRenameKey]: "我的落地机" },
+      },
+    ]);
+
+    // 上游刷新：servername / short-id / 名字里的流量数字全部轮换
+    await putSnapshot(
+      h,
+      sourceId,
+      realityNode({
+        name: "Reality 演示节点 13.8G",
+        originName: "Reality 演示节点 13.8G",
+        sni: "sni-b.example.com",
+        shortId: "ffee",
+        sourceId,
+      })
+    );
+
+    const after = await route(apiRequest(`/api/sources/${sourceId}/nodes`), h.env, h.deps);
+    expect(after.status).toBe(200);
+    const afterBody = (await after.json()) as {
+      renamedCount: number;
+      source: { nodeRenames: Record<string, string> };
+      nodes: Array<{ key: string; renameKey: string; name: string; originName: string; renamed: boolean }>;
+    };
+    expect(afterBody.nodes).toHaveLength(1);
+    // 节点 ID 不变：别名、排序、链引用都还指向同一台机器
+    expect(afterBody.nodes[0].key).toBe(beforeKey);
+    expect(afterBody.nodes[0].renameKey).toBe(beforeRenameKey);
+    expect(afterBody.nodes[0]).toMatchObject({
+      name: "我的落地机",
+      originName: "Reality 演示节点 13.8G",
+      renamed: true,
+    });
+    expect(afterBody.renamedCount).toBe(1);
+    expect(afterBody.source.nodeRenames).toEqual({ [beforeRenameKey]: "我的落地机" });
+  });
+
+  it("migrates a rename saved under the pre-upgrade Reality fingerprint", async () => {
+    const h = createHarness();
+    const sourceId = await seedSource(h);
+    const node = realityNode({ originName: "Reality 演示节点 12.3G", sourceId });
+    await putSnapshot(h, sourceId, node);
+
+    // 1.13.19 的键：servername / short-id 都参与指纹
+    const oldKey = hashNodeKey(buildNodeContentKey(node, { includeRealityRotation: true }));
+    await saveSources(h, [
+      {
+        id: sourceId,
+        name: "演示机场",
+        kind: "manual",
+        manualText: SS,
+        nodeRenames: { [oldKey]: "旧键落地机" },
+      },
+    ]);
+
+    const response = await route(apiRequest(`/api/sources/${sourceId}/nodes`), h.env, h.deps);
+    const body = (await response.json()) as {
+      renamedCount: number;
+      source: { nodeRenames: Record<string, string> };
+      nodes: Array<{ key: string; renameKey: string; name: string; renamed: boolean }>;
+    };
+    expect(body.renamedCount).toBe(1);
+    expect(body.nodes[0]).toMatchObject({ name: "旧键落地机", renamed: true });
+    // 打开节点弹窗时迁到稳定键，旧条目消失
+    expect(body.source.nodeRenames).toEqual({ [body.nodes[0].renameKey]: "旧键落地机" });
+    expect(body.source.nodeRenames[oldKey]).toBeUndefined();
+
+    // 孤儿条目（属于已下线节点）原样保留
+    await saveSources(h, [
+      {
+        id: sourceId,
+        name: "演示机场",
+        kind: "manual",
+        manualText: SS,
+        nodeRenames: { [oldKey]: "旧键落地机", ["0".repeat(16)]: "已下线" },
+      },
+    ]);
+    const withOrphan = await route(apiRequest(`/api/sources/${sourceId}/nodes`), h.env, h.deps);
+    const orphanBody = (await withOrphan.json()) as {
+      source: { nodeRenames: Record<string, string> };
+    };
+    expect(orphanBody.source.nodeRenames).toEqual({
+      [body.nodes[0].renameKey]: "旧键落地机",
+      ["0".repeat(16)]: "已下线",
+    });
+  });
+
+  it("keeps a non-Reality node keyed by its servername", async () => {
+    const h = createHarness();
+    const sourceId = await seedSource(h);
+    const tlsNode = (servername: string): ParsedNode =>
+      ({
+        name: "TLS 演示节点",
+        type: "vless",
+        server: "tls.example.com",
+        port: 443,
+        uuid: UUID,
+        tls: true,
+        servername,
+        network: "ws",
+        _originName: "TLS 演示节点",
+        _sourceIds: [sourceId],
+      }) as unknown as ParsedNode;
+
+    await putSnapshot(h, sourceId, tlsNode("a.example.com"));
+    const before = await route(apiRequest(`/api/sources/${sourceId}/nodes`), h.env, h.deps);
+    const beforeBody = (await before.json()) as {
+      nodes: Array<{ key: string; legacyKey?: string }>;
+    };
+    expect(beforeBody.nodes[0].legacyKey).toBeUndefined();
+
+    await putSnapshot(h, sourceId, tlsNode("b.example.com"));
+    const after = await route(apiRequest(`/api/sources/${sourceId}/nodes`), h.env, h.deps);
+    const afterBody = (await after.json()) as {
+      nodes: Array<{ key: string; legacyKey?: string }>;
+    };
+    // 普通 TLS 节点的 servername 是真实身份：换了就是另一台机器
+    expect(afterBody.nodes[0].key).not.toBe(beforeBody.nodes[0].key);
+    expect(afterBody.nodes[0].legacyKey).toBeUndefined();
   });
 });
