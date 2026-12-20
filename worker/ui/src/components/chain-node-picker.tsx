@@ -59,6 +59,7 @@ export function ChainNodePicker({
   const [limit, setLimit] = React.useState(NODE_PICKER_PAGE);
   const normalizedQuery = query.trim().toLowerCase();
 
+  /** 这个源里已选的引用键：稳定键与升级前的旧指纹键都要算，否则同一节点会被显示成「未选 + 已选」两条 */
   const selectedKeys = React.useMemo(
     () => new Set(selected.filter((ref) => ref.sourceId === sourceId).map((ref) => ref.nodeKey)),
     [selected, sourceId]
@@ -103,6 +104,15 @@ export function ChainNodePicker({
   const nodes = state.data.nodes;
   const visible = nodes.filter((node) => matchesQuery(node, normalizedQuery));
   const shown = visible.slice(0, limit);
+  // 已选计数按「节点」去重：同一节点的稳定键与升级前的旧指纹键同时存在时只算一个
+  const selectedCount = (() => {
+    const counted = new Set<string>();
+    for (const node of nodes) {
+      if (selectedKeys.has(node.key)) counted.add(node.key);
+      else if (node.legacyKey && selectedKeys.has(node.legacyKey)) counted.add(node.legacyKey);
+    }
+    return counted.size;
+  })();
 
   return (
     <div className="space-y-2">
@@ -114,7 +124,7 @@ export function ChainNodePicker({
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-2xs text-fg-45">
-          {`共 ${nodes.length} 个节点 · 已选 ${selectedKeys.size} 个`}
+          {`共 ${nodes.length} 个节点 · 已选 ${selectedCount} 个`}
           {state.data.nodeCount > nodes.length ? `（仅列出前 ${nodes.length} 个）` : ""}
         </p>
         {nodes.length > 6 ? (
@@ -145,14 +155,25 @@ export function ChainNodePicker({
         // 选中态只改颜色，不位移：列表在滚动容器里，位移会让文字发虚
         <ul className="max-h-56 space-y-1 overflow-y-auto pr-1">
           {shown.map((node) => {
-            const checked = selectedKeys.has(node.key);
+            // 升级前保存的引用用的是旧口径指纹：命中 legacyKey 时点一下要能把它移除
+            const matchedKey = selectedKeys.has(node.key)
+              ? node.key
+              : node.legacyKey && selectedKeys.has(node.legacyKey)
+                ? node.legacyKey
+                : null;
+            const checked = matchedKey !== null;
             return (
               <li key={node.key}>
                 <button
                   type="button"
                   disabled={disabled}
                   aria-pressed={checked}
-                  onClick={() => onToggle({ sourceId: nodeSource.id, nodeKey: node.key })}
+                  onClick={() =>
+                    onToggle({
+                      sourceId: nodeSource.id,
+                      nodeKey: matchedKey ?? node.key,
+                    })
+                  }
                   className={cn(
                     "flex w-full items-center gap-2 rounded-xl border px-2.5 py-2 text-left text-xs transition-[border-color,background-color] duration-200",
                     checked

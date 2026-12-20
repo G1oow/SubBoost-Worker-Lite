@@ -37,6 +37,20 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.13.20",
+    date: "2026-12-20",
+    title: "Reality 节点别名不再随订阅刷新轮换失效",
+    sections: [
+      {
+        label: "修复",
+        items: [
+          "刷新 2S-UI、3X-UI 等上游订阅后，VLESS + Reality 节点不再因为 `servername`、`sni`、`reality-opts.short-id` 或 `spider-x` 随机轮换而改变节点 ID：已保存的别名、节点排序与链式代理引用继续指向同一节点；`public-key`、`uuid`、`server`、`port`、`flow` 等真实身份字段变化时仍视为新节点，普通非 Reality 节点的 `servername` / `sni` 判定保持不变。",
+          "升级前保存且尚未轮换的 Reality 节点别名、排序与链引用会按旧指纹自动继续生效，再次打开节点改名弹窗或保存配置时自动迁移到稳定键；升级前已因轮换而失效的旧别名重新保存一次即可，之后刷新不再丢失。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.13.19",
     date: "2026-12-20",
     title: "监控信息节点改用通用占位协议",

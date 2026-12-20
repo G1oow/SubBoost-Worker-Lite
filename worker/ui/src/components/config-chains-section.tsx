@@ -172,7 +172,10 @@ export function ConfigChainsSection({
   const labelOfRef = React.useCallback((ref: ChainNodeRef): string | undefined => {
     const state = nodeCache.current.get(ref.sourceId);
     if (!state || state.status !== "ready") return undefined;
-    const node = state.data.nodes.find((item) => item.key === ref.nodeKey);
+    // 升级前保存的引用用的是旧口径指纹（Reality 轮换字段参与计算）：两套都认
+    const node = state.data.nodes.find(
+      (item) => item.key === ref.nodeKey || item.legacyKey === ref.nodeKey
+    );
     return node?.name;
   }, []);
 

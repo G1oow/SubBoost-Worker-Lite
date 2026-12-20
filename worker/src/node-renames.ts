@@ -24,8 +24,8 @@ import {
  * 键的计算与链式代理共用：改名表的 key 就是链的节点引用键（`ChainNodeRef.nodeKey`），
  * 两边必须同一套实现，否则「改名后链引用失效」。实现放在 core 的 node-rename-key。
  */
-export { hashNodeKey, isRenameKey, nodeRenameKey } from "@subboost/core/node-rename-key";
-import { nodeRenameKey } from "@subboost/core/node-rename-key";
+export { hashNodeKey, isRenameKey, legacyNodeRenameKey, nodeRenameKey } from "@subboost/core/node-rename-key";
+import { legacyNodeRenameKey, nodeRenameKey } from "@subboost/core/node-rename-key";
 import {
   NODE_ORDER_ENTRY_SEPARATOR,
   isNodeOrderEntry,
@@ -34,26 +34,41 @@ import {
 } from "@subboost/core/subscription/node-order";
 
 /**
- * 读改名时用的键。
+ * 读改名时用的兼容键。
  *
- * 监控节点现在用 `monitor:<服务器 id>`；非监控的信息节点用「归一化名称主体 + 指纹」。
- * 更早的版本用「完整原名 + NUL + 指纹」，而完整原名里带每次刷新都会变的流量数字与
- * 剩余天数：新键没有命中时按指纹相同、名称主体一致回退到旧键，用户升级前保存的改名
- * 不会失效，等下次在节点弹窗里保存时再迁移到稳定键。
+ * 两类历史键都要认回来，否则用户升级前保存的改名会失效：
+ * - 监控节点现在用 `monitor:<服务器 id>`，非监控信息节点用「归一化名称主体 + 指纹」。
+ *   更早的版本用「完整原名 + NUL + 指纹」，而完整原名里带每次刷新都会变的流量数字与
+ *   剩余天数：新键没有命中时按指纹相同、名称主体一致回退到旧键。
+ * - Reality 节点（Issue #120）：升级前指纹把 `servername` / `sni` / `reality-opts.short-id`
+ *   算了进去，机场一轮换键就变。`legacyNodeRenameKey` 给出旧口径指纹，命中时同样回退。
+ *
+ * 等下次在节点弹窗里保存时再由 `canonicalizeNodeRenames` 迁到稳定键。
  */
-function legacyInfoRenameKeys(node: ParsedNode, renames: NodeRenames): string[] {
+function legacyRenameKeys(node: ParsedNode, renames: NodeRenames): string[] {
   const name = getNodeOriginName(node).trim();
-  if (!isSubscriptionInfoNodeName(name)) return [];
-  const key = nodeRenameKey(node);
-  const core = infoNodeKeyCore(name);
+  const canonical = nodeOrderEntry(node);
+  const stableKey = nodeRenameKey(node);
+  const legacyKey = legacyNodeRenameKey(node);
   const out: string[] = [];
-  for (const savedKey of Object.keys(renames)) {
-    const separator = savedKey.lastIndexOf(NODE_ORDER_ENTRY_SEPARATOR);
-    if (separator <= 0) continue;
-    if (savedKey.slice(separator + 1) !== key) continue;
-    if (infoNodeKeyCore(savedKey.slice(0, separator)) !== core) continue;
-    out.push(savedKey);
+  const push = (key: string) => {
+    if (key === canonical || out.includes(key)) return;
+    out.push(key);
+  };
+
+  if (isSubscriptionInfoNodeName(name)) {
+    const core = infoNodeKeyCore(name);
+    for (const savedKey of Object.keys(renames)) {
+      const separator = savedKey.lastIndexOf(NODE_ORDER_ENTRY_SEPARATOR);
+      if (separator <= 0) continue;
+      const savedKeyCore = savedKey.slice(separator + 1);
+      if (savedKeyCore !== stableKey && savedKeyCore !== legacyKey) continue;
+      if (infoNodeKeyCore(savedKey.slice(0, separator)) !== core) continue;
+      push(savedKey);
+    }
   }
+
+  if (legacyKey && renames[legacyKey] !== undefined) push(legacyKey);
   return out;
 }
 
@@ -61,8 +76,9 @@ function renameLookupKey(node: ParsedNode, renames?: NodeRenames): string {
   const entry = nodeOrderEntry(node);
   if (!renames || entry === "") return entry;
   if (renames[entry] !== undefined) return entry;
-  // 旧键里写的是当次刷新的完整名称（当时流量数字与现在不同）：靠指纹 + 名称主体认回来
-  const legacy = legacyInfoRenameKeys(node, renames);
+  // 旧键里写的是当次刷新的完整名称（当时流量数字与现在不同），或升级前的 Reality 指纹：
+  // 靠指纹 + 名称主体认回来
+  const legacy = legacyRenameKeys(node, renames);
   return legacy.length > 0 ? legacy[0] : entry;
 }
 
@@ -81,7 +97,7 @@ export function canonicalizeNodeRenames(
   const out: NodeRenames = { ...renames };
   for (const node of nodes) {
     const canonical = nodeOrderEntry(node);
-    for (const legacyKey of legacyInfoRenameKeys(node, renames)) {
+    for (const legacyKey of legacyRenameKeys(node, renames)) {
       if (legacyKey === canonical) continue;
       if (out[legacyKey] === undefined) continue;
       if (out[canonical] === undefined) out[canonical] = out[legacyKey];
@@ -243,6 +259,8 @@ export function toNodeSummary(
   ipCountry: IpCountryLookup = lookupIpCountry
 ): NodeSummary {
   const key = nodeRenameKey(node);
+  // 升级前的指纹（只有 Reality 轮换字段参与计算时才有值）：前端拿它认出已保存的旧条目
+  const legacyKey = legacyNodeRenameKey(node);
   // 改名表的键：普通节点等于指纹，监控信息节点是「原名 + 指纹」，逐台独立命名
   const renameKey = nodeOrderEntry(node);
   const originName = nodeOriginName(node);
@@ -257,6 +275,7 @@ export function toNodeSummary(
   return {
     key,
     renameKey,
+    ...(legacyKey ? { legacyKey } : {}),
     name,
     originName,
     type: nodeType(node),
@@ -331,6 +350,8 @@ export function toCanvasNodeSummary(
   context: { sourceNames: Map<string, string>; chainLandingKeys: Set<string> }
 ): CanvasNodeSummary {
   const key = nodeRenameKey(node);
+  // 升级前的指纹：链落地集合里可能还是旧键（保存于升级前），两套都要认
+  const legacyKey = legacyNodeRenameKey(node);
   const originName = getNodeOriginName(node);
   const name = typeof node.name === "string" && node.name ? node.name : originName;
   const sourceId = getNodeSourceIds(node)[0];
@@ -340,6 +361,7 @@ export function toCanvasNodeSummary(
     key,
     // 画布卡片也带改名键：与源管理里的节点列表保持同一口径
     renameKey: nodeOrderEntry(node),
+    ...(legacyKey ? { legacyKey } : {}),
     name,
     originName,
     type: nodeType(node),
@@ -349,7 +371,9 @@ export function toCanvasNodeSummary(
     ...(sourceId ? { sourceId } : {}),
     ...(sourceName ? { sourceName } : {}),
     ...(isSubscriptionInfoNodeName(name) ? { infoNode: true } : {}),
-    ...(context.chainLandingKeys.has(key) ? { chainLanding: true } : {}),
+    ...(context.chainLandingKeys.has(key) || (legacyKey !== null && context.chainLandingKeys.has(legacyKey))
+      ? { chainLanding: true }
+      : {}),
   };
 }
 
