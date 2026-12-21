@@ -76,6 +76,14 @@ export const NODE_NAME_TEMPLATE_MONITOR_VARIABLES = [
   "monitorPercent",
 ] as const;
 
+/**
+ * IPv4 → 两位国家/地区码的查表函数；查不到返回空串。
+ *
+ * 只由调用方注入（Worker 用线上 GeoIP 结果建，管理端预览用接口随节点带回的 `country`）：
+ * core 自己不联网，也不带任何数据表。
+ */
+export type NodeIpCountryLookup = (ip: string) => string;
+
 export type NodeNameTemplateVariable = (typeof NODE_NAME_TEMPLATE_VARIABLES)[number];
 
 /** 模板本身的上限：够写「协议 + IP + 端口 + 原名」且有富余 */
@@ -325,12 +333,21 @@ function extractPort(port: unknown): string {
   return "";
 }
 
+/** 注入的查表结果规范成大写两位码：名字里读不出地区时才用，取不到或格式不对返回空串 */
+function countryCodeFromIp(ip: string, lookupIpCountry?: NodeIpCountryLookup): string {
+  if (!lookupIpCountry || !ip) return "";
+  const code = (lookupIpCountry(ip) ?? "").trim().toUpperCase();
+  return REGION_CODE_ONLY_PATTERN.test(code) ? code : "";
+}
+
 /**
  * 取出模板可用的变量值；端口与序号统一转字符串，取不到的为空串。
  *
  * `sourceName` 来自源记录而非节点：生成时按源传进来，所以同一个节点在不同源里
  * 会得到不同的 `{sourceName}`——这正是它和 `{name}` 的区别。
  *
+ * `lookupIpCountry` 由调用方注入（Worker 传线上 GeoIP 的结果，管理端预览传接口随节点
+ * 带回的 `country`）：只有节点名里读不出地区时才用它——名字优先，接口只是兜底。
  *
  * `index` 是调用方算好的源内序号（1 起）。不传时 `{index}` 为空并记为缺失，
  * 而不是凭空编一个 1——预览与生成都必须用同一份编号，宁可提示也不要错位。
@@ -338,14 +355,15 @@ function extractPort(port: unknown): string {
 export function nodeNameTemplateValues(
   node: unknown,
   sourceName?: string,
+  lookupIpCountry?: NodeIpCountryLookup,
   index?: number
 ): NodeNameTemplateValues {
   const record = (node ?? {}) as Record<string, unknown>;
   const server = readString(record, "server");
   const originName = readString(record, "name");
   const ip = extractNodeIp(server);
-  // `{flag}` / `{region}` / `{regionCode}` 共用从节点名推断出的同一份码，只差输出形态
-  const regionCode = extractNodeRegionCode(originName);
+  // `{flag}` / `{region}` / `{regionCode}` 共用同一份码：先看节点名，读不出再问注入的查表
+  const regionCode = extractNodeRegionCode(originName) || countryCodeFromIp(ip, lookupIpCountry);
   return {
     name: originName,
     protocol: readString(record, "type").trim(),
@@ -381,9 +399,10 @@ export function renderNodeNameTemplate(
   node: unknown,
   template: string | undefined,
   sourceName?: string,
+  lookupIpCountry?: NodeIpCountryLookup,
   index?: number
 ): NodeNameTemplateRender {
-  const values = nodeNameTemplateValues(node, sourceName, index);
+  const values = nodeNameTemplateValues(node, sourceName, lookupIpCountry, index);
   const origin = values.name;
   const raw = typeof template === "string" ? template.trim() : "";
   if (!raw) return { name: origin, missing: [], applied: false };
@@ -467,6 +486,7 @@ function joinMonitorName(body: string, tail: string): string {
  *
  * `reserved` 是已被占用的名字（典型是逐节点手动改名），模板产物不会顶掉它们；
  * `sourceName` 供 `{sourceName}` 使用，按源传入（同一个节点在不同源里取值不同）；
+ * `lookupIpCountry` 供 `{flag}` / `{region}` / `{regionCode}` 兜底，由调用方注入；
  * `indices` 是 `{index}` 的序号表（键同 `keyOf`），
  * 不传就按本批位置从 1 编起。生成链路会把被手动改名挤掉的节点也留在表里，
  * 所以改一个名字不会让后面节点的编号整体前移。
@@ -487,6 +507,7 @@ export function applyNodeNameTemplate<T>(
   keyOf: (node: T) => string,
   reserved?: Iterable<string>,
   sourceName?: string,
+  lookupIpCountry?: NodeIpCountryLookup,
   indices?: ReadonlyMap<string, number>
 ): { nodes: T[]; hits: Map<string, NodeNameTemplateHit>; hitCount: number } {
   const hits = new Map<string, NodeNameTemplateHit>();
@@ -507,6 +528,7 @@ export function applyNodeNameTemplate<T>(
       node,
       raw,
       sourceName,
+      lookupIpCountry,
       indices?.get(key) ?? position + 1
     );
     const monitor = isMonitorNode(node);

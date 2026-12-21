@@ -28,6 +28,7 @@ import {
 } from "@subboost/core/subscription/info-node-name";
 import { createEmptySubscriptionNode } from "@subboost/core/subscription/empty-subscription-node";
 import { resolveNodeNames, toCanvasNodeSummary } from "./node-renames";
+import { collectGeoLookupIps, createGeoIpLookup, type GeoIpLookup } from "./geoip";
 import type { fetchText } from "./safe-fetch";
 import type { Store } from "./store";
 import {
@@ -281,6 +282,30 @@ function mergeNodeDedupeKey(node: ParsedNode): string {
   return isSubscriptionInfoNodeName(name) ? `${name}\u0000${contentKey}` : contentKey;
 }
 
+
+/**
+ * 命名模板用到地区变量时，把「节点名读不出地区的 IPv4」交给线上 GeoIP 兜底。
+ *
+ * 没有候选 IP 时返回 undefined：不读 KV、不发请求。`deps.env` 缺席（cron / 单测）
+ * 也不联网——那种情况下 `{flag}` 只按节点名判断。
+ */
+async function geoLookupFor(
+  deps: PipelineDeps,
+  targets: ReadonlyArray<{ nodeNameTemplate?: string }>,
+  snapshots: ReadonlyArray<SnapshotRecord | null>
+): Promise<GeoIpLookup | undefined> {
+  if (!deps.env) return undefined;
+  const ips = new Set<string>();
+  for (let index = 0; index < snapshots.length; index += 1) {
+    const snapshot = snapshots[index];
+    if (!snapshot) continue;
+    for (const ip of collectGeoLookupIps(snapshot.nodes, targets[index]?.nodeNameTemplate)) {
+      ips.add(ip);
+    }
+  }
+  if (ips.size === 0) return undefined;
+  return createGeoIpLookup({ ips, kv: deps.env.SUBBOOST_KV });
+}
 /**
  * 按源顺序合并快照里的节点：去重键相同的只保留首次出现，再套用该源的节点改名。
  * 订阅生成与配置预览共用，保证两边看到的节点集合一致。
@@ -299,7 +324,7 @@ function mergeSnapshotNodes(
     nodeNameTemplate?: string;
   }>,
   snapshots: ReadonlyArray<SnapshotRecord | null>,
-  options: { monitorNodeIds?: readonly string[] } = {}
+  options: { monitorNodeIds?: readonly string[]; ipCountry?: GeoIpLookup } = {}
 ): ParsedNode[] {
   const monitorWanted = new Set(
     (options.monitorNodeIds ?? []).filter((id): id is string => typeof id === "string" && id.length > 0)
@@ -316,7 +341,7 @@ function mergeSnapshotNodes(
     // 模板按整源求值（去重是源内的），再逐节点套用；手动改名在 resolveNodeNames 里已优先
     const template = targets[index]?.nodeNameTemplate;
     // 源名按源传入：`{sourceName}` 取的是这条源的名字，而不是节点自己的名字
-    const resolved = resolveNodeNames(snapshot.nodes, renames, template, targets[index]?.name);
+    const resolved = resolveNodeNames(snapshot.nodes, renames, template, targets[index]?.name, options.ipCountry);
     const isMonitor = targets[index]?.kind === "monitor";
     for (const node of snapshot.nodes) {
       const key = mergeNodeDedupeKey(node);
@@ -491,9 +516,10 @@ export async function generateSubscription(
     }
   );
 
+  const ipCountry = await geoLookupFor(deps, targets, snapshots);
   const mergedNodes = orderNodes(
     config,
-    mergeSnapshotNodes(targets, snapshots, { monitorNodeIds: sub.monitorNodeIds ?? [] })
+    mergeSnapshotNodes(targets, snapshots, { monitorNodeIds: sub.monitorNodeIds ?? [], ipCountry })
   );
   // 绑定的源被删光时输出占位节点：链接仍然可用，客户端节点列表里直接看到原因，
   // 而不是 503 让客户端抱着旧配置不动，也不是放宽成「全部启用源」。
@@ -554,7 +580,8 @@ export async function loadSubscriptionNodes(
   const snapshots = await store.getSnapshots(targets.map((source) => source.id));
 
   // order=source：画布要「重置为源顺序」时用，跳过自定义顺序，等价于清空 nodeOrder 之后的输出
-  const merged = mergeSnapshotNodes(targets, snapshots, { monitorNodeIds: sub.monitorNodeIds ?? [] });
+  const ipCountry = await geoLookupFor(deps, targets, snapshots);
+  const merged = mergeSnapshotNodes(targets, snapshots, { monitorNodeIds: sub.monitorNodeIds ?? [], ipCountry });
   const ordered = options.order === "source" ? merged : orderNodes(config, merged);
   // 画布与真实输出同口径：删光绑定源的订阅在画布上也是那一个占位节点
   const canvasNodes =
@@ -643,7 +670,8 @@ export async function previewConfig(
   // 预览是草稿级视图，没有订阅绑定语义，一律按「全部启用源」看
   const targets = targetSources({ sourceIds: [], sourceMode: "all" }, summaries, collectChainSourceIds(draftChains));
   const snapshots = await deps.store.getSnapshots(targets.map((source) => source.id));
-  const nodes = orderNodes(config, mergeSnapshotNodes(targets, snapshots));
+  const ipCountry = await geoLookupFor(deps, targets, snapshots);
+  const nodes = orderNodes(config, mergeSnapshotNodes(targets, snapshots, { ipCountry }));
 
   const generateOptions = buildGenerateOptionsFromConfig(normalizeConfigForGeneration(config), {
     nodes,

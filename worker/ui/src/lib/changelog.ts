@@ -37,6 +37,26 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.15.0",
+    date: "2026-12-21",
+    title: "地区变量在节点名读不出时改用线上 GeoIP 兜底",
+    sections: [
+      {
+        label: "新增",
+        items: [
+          "`{flag}`、`{region}`、`{regionCode}` 先从节点名里认地区；名字里读不出地区、且节点是 IPv4 字面量时，Worker 会用该 IP 请求公开 GeoIP 接口（`api.country.is`，失败再退 `ipwho.is`）补上归属地，结果缓存在 KV：成功 30 天、失败 1 小时。模板里没有这三个变量、或节点名本身已能读出地区时不会发起任何请求。",
+          "参数化上限：一次最多查 40 个 IP、并发 4、单次 2.5 秒超时；接口超时、限速或返回异常都按「查不到」处理，对应变量为空，订阅照常生成。",
+        ],
+      },
+      {
+        label: "升级注意",
+        items: [
+          "启用兜底后，节点服务器 IP 会发往上述第三方接口查询归属地；不想发送请从命名模板里去掉 `{flag}`、`{region}`、`{regionCode}`，或只在节点名里写地区。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.14.0",
     date: "2026-12-21",
     title: "移除内置 IP 归属库，地区变量改为从节点名识别",

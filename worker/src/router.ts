@@ -60,6 +60,7 @@ import {
 } from "@subboost/core/subscription/monitor-traffic-nodes";
 import { fetchText } from "./safe-fetch";
 import { fetchMonitorServers, resolveDefaultUserAgent } from "./sources";
+import { collectGeoLookupIps, createGeoIpLookup, type GeoIpLookup } from "./geoip";
 import { validatePublicHttpUrl } from "./ssrf";
 import { createStore, type Store } from "./store";
 import { normalizeProxyChains } from "@subboost/core/subscription/config-utils";
@@ -114,6 +115,23 @@ function buildPipelineDeps(env: Env, overrides: RouterDeps): PipelineDeps {
       env,
     }
   );
+}
+
+/**
+ * 命名模板用到地区变量时，把「节点名读不出地区的 IPv4」交给线上 GeoIP 兜底。
+ *
+ * 候选 IP 为空时返回 undefined：不读 KV、不发请求。
+ */
+async function geoLookupFor(
+  env: Env,
+  entries: ReadonlyArray<{ nodes: readonly unknown[]; template?: string }>
+): Promise<GeoIpLookup | undefined> {
+  const ips = new Set<string>();
+  for (const entry of entries) {
+    for (const ip of collectGeoLookupIps(entry.nodes, entry.template)) ips.add(ip);
+  }
+  if (ips.size === 0) return undefined;
+  return createGeoIpLookup({ ips, kv: env.SUBBOOST_KV });
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -755,6 +773,13 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
     const monitorSources = targetMonitorSources(stored, sources);
     const snapshots = await store.getSnapshots(monitorSources.map((source) => source.id));
 
+    const ipCountry = await geoLookupFor(
+      env,
+      monitorSources.map((source, index) => ({
+        nodes: snapshots[index]?.nodes ?? [],
+        template: source.nodeNameTemplate,
+      }))
+    );
     const nodes: Array<{ sourceId: string; sourceName: string; name: string; serverId?: string }> = [];
     const storedSelected = stored.monitorNodeIds ?? [];
     // 旧白名单按完整展示名存储，流量刷新或改名后会失配：回显时归一化为服务器 id，
@@ -770,7 +795,8 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
         snapshot.nodes,
         source.nodeRenames,
         source.nodeNameTemplate,
-        source.name
+        source.name,
+        ipCountry
       );
       for (const node of snapshot.nodes) {
         const name = resolved.get(nodeOrderEntry(node))?.name ?? node.name;
@@ -821,6 +847,9 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
 
     // 旧口径的改名键（完整名称 + 指纹）按当前快照迁到稳定键：编辑框按稳定键取值才不会显示空
     const renames = canonicalizeNodeRenames(nodes, source.nodeRenames);
+    const ipCountry = await geoLookupFor(env, [
+      { nodes, template: source.nodeNameTemplate },
+    ]);
     return json({
       source: {
         id: source.id,
@@ -832,8 +861,8 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
       },
       fetchedAt: snapshot?.fetchedAt ?? null,
       nodeCount: nodes.length,
-      renamedCount: countRenamedNodes(nodes, renames, source.nodeNameTemplate, source.name),
-      nodes: collectNodeSummaries(nodes, renames, source.nodeNameTemplate, source.name),
+      renamedCount: countRenamedNodes(nodes, renames, source.nodeNameTemplate, source.name, ipCountry),
+      nodes: collectNodeSummaries(nodes, renames, source.nodeNameTemplate, source.name, ipCountry),
       parseErrors,
     });
   }

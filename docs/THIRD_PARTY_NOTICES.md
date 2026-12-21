@@ -29,6 +29,16 @@ links to external ecosystem resources.
 The public source includes rule catalog identifiers and URLs for discovery and
 configuration. It does not vendor the complete upstream rule dataset.
 
+## GeoIP Lookup (runtime, optional)
+
+When a node naming template uses `{flag}`, `{region}` or `{regionCode}` and the node
+name carries no region, the Worker may query a public GeoIP HTTP API with the node's
+IPv4 address to fill the gap. No dataset is vendored with the source; results are cached
+in Workers KV and a failed lookup simply leaves the variables empty.
+
+- https://api.country.is — country lookup HTTP API
+- https://ipwho.is — IP geolocation HTTP API
+
 ## Compatibility Research
 
 Parser compatibility fixtures and notes may reference external open-source

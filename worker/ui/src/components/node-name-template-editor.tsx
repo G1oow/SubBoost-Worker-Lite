@@ -123,15 +123,34 @@ export function NodeNameTemplateEditor({
     [monitorVariables]
   );
 
+  /*
+   * `{flag}` 在 Worker 侧先看节点名，名字里读不出地区时才用线上 GeoIP 的结果；
+   * 预览不能联网，所以用接口随节点带回的 `country` 建一个按 IP 查表的函数，
+   * 保证「预览算出来的名字」与「生成订阅时的名字」用同一套输入。
+   */
+  const countryByServer = React.useMemo(() => {
+    const map = new Map<string, string>();
+    for (const node of nodes) {
+      const server = node.server?.trim();
+      if (server && node.country && !map.has(server)) map.set(server, node.country);
+    }
+    return map;
+  }, [nodes]);
+
+  const lookupIpCountry = React.useCallback(
+    (ip: string) => countryByServer.get(ip) ?? "",
+    [countryByServer]
+  );
+
   const preview = React.useMemo(() => {
     if (nodes.length === 0) return null;
     const rendered = nodes.map(toPreviewNode);
     try {
-      return applyNodeNameTemplate(rendered, template, (node) => node.name, [], sourceName);
+      return applyNodeNameTemplate(rendered, template, (node) => node.name, [], sourceName, lookupIpCountry);
     } catch {
       return null;
     }
-  }, [nodes, template, sourceName]);
+  }, [nodes, template, sourceName, lookupIpCountry]);
 
   const hasTemplate = template.trim().length > 0;
   const renamedCount = preview?.hitCount ?? 0;
@@ -164,8 +183,8 @@ export function NodeNameTemplateEditor({
           <p className="text-sm font-medium text-fg-80">命名模板</p>
           <p className="mt-0.5 text-2xs text-fg-45">
             一条模板套给该源全部节点；留空表示不改名。{"{flag}"}、{"{region}"} 与{" "}
-            {"{regionCode}"} 从节点名里认地区（国旗 emoji、两位地区码、中文/英文地区名、常见城市名）；
-            {"{index}"} 是源内序号，写成 {"{index:2}"} 会补成 01。
+            {"{regionCode}"} 先从节点名里认地区（国旗 emoji、两位地区码、中文/英文地区名、常见城市名），
+            名字里读不出时再用线上 GeoIP 查 IP 归属地；{"{index}"} 是源内序号，写成 {"{index:2}"} 会补成 01。
           </p>
           {monitorVariables ? (
             <p className="mt-1 text-2xs text-fg-45">

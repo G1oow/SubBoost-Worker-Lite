@@ -395,6 +395,66 @@ describe("地区名匹配", () => {
   });
 });
 
+describe("线上查表兜底", () => {
+  /** 伪造的线上 GeoIP 结果：只认保留地址段，用例里不出现真实公网 IP */
+  const lookup = (ip: string) => (ip === "198.51.100.10" ? "JP" : ip === "10.0.0.1" ? "HK" : "");
+
+  it("uses the lookup when the node name carries no region", () => {
+    const result = renderNodeNameTemplate(
+      node({ name: "节点 01", server: "198.51.100.10" }),
+      "{flag} {name}",
+      undefined,
+      lookup
+    );
+    expect(result.name).toBe("🇯🇵 节点 01");
+    expect(result.missing).toEqual([]);
+  });
+
+  it("keeps the region read from the name over the lookup", () => {
+    const result = renderNodeNameTemplate(
+      node({ name: "HK 香港 01", server: "198.51.100.10" }),
+      "{flag}{name}",
+      undefined,
+      lookup
+    );
+    expect(result.name).toBe("🇭🇰HK 香港 01");
+  });
+
+  it("renders {region} and {regionCode} from the lookup too", () => {
+    const values = nodeNameTemplateValues(
+      node({ name: "节点 01", server: "10.0.0.1" }),
+      undefined,
+      lookup
+    );
+    expect(values.regionCode).toBe("HK");
+    expect(values.region).toBe("香港");
+    expect(values.flag).toBe("🇭🇰");
+  });
+
+  it("stays empty when the lookup answers nothing usable", () => {
+    const broken = () => undefined as unknown as string;
+    expect(renderNodeNameTemplate(node({ name: "节点 01" }), "{flag}{name}", undefined, broken).missing).toEqual([
+      "flag",
+    ]);
+    expect(renderNodeNameTemplate(node({ name: "节点 01" }), "{region}", undefined, () => "jp").name).toBe(
+      "日本"
+    );
+    expect(renderNodeNameTemplate(node({ name: "节点 01" }), "{region}", undefined, () => "JPN").missing).toEqual([
+      "region",
+    ]);
+  });
+
+  it("threads the lookup through applyNodeNameTemplate", () => {
+    const nodes = [
+      node({ name: "一号", server: "198.51.100.10" }),
+      node({ name: "二号", server: "10.0.0.1", port: 8443 }),
+    ];
+    const result = applyNodeNameTemplate(nodes, "{flag}{name}", keyOf, [], undefined, lookup);
+    expect(result.nodes.map((item) => item.name)).toEqual(["🇯🇵一号", "🇭🇰二号"]);
+    expect(result.hitCount).toBe(2);
+  });
+});
+
 describe("{domain} 与 {regionCode}", () => {
   it("takes the domain only from a hostname, never from an IP", () => {
     expect(extractNodeDomain("example.org")).toBe("example.org");
@@ -447,9 +507,9 @@ describe("{index} 源内序号", () => {
   });
 
   it("pads the number to the requested width", () => {
-    expect(renderNodeNameTemplate(node(), "{index:2}", undefined, 7).name).toBe("07");
-    expect(renderNodeNameTemplate(node(), "{index:3}", undefined, 7).name).toBe("007");
-    expect(renderNodeNameTemplate(node(), "{index:1}", undefined, 7).name).toBe("7");
+    expect(renderNodeNameTemplate(node(), "{index:2}", undefined, undefined, 7).name).toBe("07");
+    expect(renderNodeNameTemplate(node(), "{index:3}", undefined, undefined, 7).name).toBe("007");
+    expect(renderNodeNameTemplate(node(), "{index:1}", undefined, undefined, 7).name).toBe("7");
   });
 
   it("prefers the numbering map over the batch position", () => {
@@ -459,6 +519,7 @@ describe("{index} 源内序号", () => {
       "{index}",
       keyOf,
       [],
+      undefined,
       undefined,
       new Map([["A", 5]])
     );

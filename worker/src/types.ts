@@ -331,6 +331,12 @@ export type NodeSummary = {
   type: string;
   server?: string;
   port?: number;
+  /**
+   * 线上 GeoIP 查到、且节点名里读不出地区的两位国家/地区码（`HK`、`JP`…），取不到时缺省。
+   *
+   * 管理端的命名模板预览拿它算 `{flag}`，与 Worker 生成订阅时的结果保持一致。
+   */
+  country?: string;
   renamed: boolean;
   /**
    * 名字是谁改的：`manual` = 逐节点手动改名，`template` = 命名模板，缺省表示没改名。

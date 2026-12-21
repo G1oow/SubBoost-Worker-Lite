@@ -98,7 +98,7 @@ describe("node summaries", () => {
 
   it("limits the number of returned summaries", () => {
     const nodes = Array.from({ length: 5 }, (_, index) => ssNode(`n${index}`, { port: 8000 + index }));
-    expect(collectNodeSummaries(nodes, undefined, undefined, undefined, 2)).toHaveLength(2);
+    expect(collectNodeSummaries(nodes, undefined, undefined, undefined, undefined, 2)).toHaveLength(2);
   });
 
   it("counts renamed nodes and ignores identity mismatches", () => {
@@ -333,6 +333,22 @@ describe("命名模板的 {flag}", () => {
     } as unknown as ParsedNode;
     const resolved = resolveNodeNames([node], undefined, "{region}");
     expect(resolved.get(nodeRenameKey(node))).toEqual({ name: "日本", source: "template" });
+  });
+
+  it("uses the injected GeoIP lookup when the node name carries no region", () => {
+    // 伪造查表：只认保留地址段，用例里不出现真实公网 IP
+    const ipCountry = (ip: string) => (ip === "198.51.100.10" ? "JP" : "");
+    const node = {
+      ...ssNode("节点 01", { server: "198.51.100.10" }),
+    } as unknown as ParsedNode;
+    const resolved = resolveNodeNames([node], undefined, "{flag}{name}", undefined, ipCountry);
+    expect(resolved.get(nodeRenameKey(node))).toEqual({ name: "🇯🇵节点 01", source: "template" });
+
+    // 摘要带上线上查到的国家码，管理端预览才能和生成链路算出同一个名字
+    expect(collectNodeSummaries([node], undefined, "{flag}{name}", undefined, ipCountry)[0].country).toBe(
+      "JP"
+    );
+    expect(collectNodeSummaries([node])[0].country).toBeUndefined();
   });
 });
 
