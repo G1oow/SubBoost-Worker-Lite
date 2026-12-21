@@ -4,5 +4,3 @@
 # 黄金基线 fixture 与生成结果做逐字比较：换行必须是 LF，
 # 否则 Windows 上 core.autocrlf=true 检出后会把测试判红。
 packages/core/src/generator/__fixtures__/*.yaml text eol=lf
-# 生成脚本按 LF 写盘并逐字比对（`--check`）：检出时被换成 CRLF 会让校验在 Windows 上必红。
-packages/core/src/geo/ip-country-data.ts text eol=lf

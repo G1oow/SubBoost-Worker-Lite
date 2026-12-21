@@ -38,7 +38,5 @@ export default defineConfig([
     "worker/dist/**",
     "worker/.wrangler/**",
     "node_modules/**",
-    // 生成的数据块（1MB 单行字面量），由 scripts/build-ip-country-data.cjs 产出
-    "packages/core/src/geo/ip-country-data.ts",
   ]),
 ]);

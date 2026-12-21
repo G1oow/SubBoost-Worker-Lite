@@ -49,7 +49,6 @@ import {
   resolveNodeNames,
   sanitizeNodeRenames,
 } from "./node-renames";
-import { ensureIpCountryReady } from "@subboost/core/geo/ip-country";
 import { monitorServerIdOf, nodeOrderEntry } from "@subboost/core/subscription/node-order";
 import { monitorNameCore } from "@subboost/core/subscription/info-node-name";
 import { validateNodeNameTemplate } from "@subboost/core/node-name-template";
@@ -667,7 +666,6 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
     if (!text.trim()) {
       return json({ nodes: [], totalParsed: 0, totalFailed: 0, errors: [] });
     }
-    await ensureIpCountryReady();
     let parsed;
     try {
       parsed = parseSubscription(text);
@@ -758,7 +756,6 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
     const snapshots = await store.getSnapshots(monitorSources.map((source) => source.id));
 
     const nodes: Array<{ sourceId: string; sourceName: string; name: string; serverId?: string }> = [];
-    await ensureIpCountryReady();
     const storedSelected = stored.monitorNodeIds ?? [];
     // 旧白名单按完整展示名存储，流量刷新或改名后会失配：回显时归一化为服务器 id，
     // 用户在弹窗里保存一次就完成迁移。
@@ -822,7 +819,6 @@ async function handleApi(request: Request, env: Env, deps: RouterDeps): Promise<
       }
     }
 
-    await ensureIpCountryReady();
     // 旧口径的改名键（完整名称 + 指纹）按当前快照迁到稳定键：编辑框按稳定键取值才不会显示空
     const renames = canonicalizeNodeRenames(nodes, source.nodeRenames);
     return json({

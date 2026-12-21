@@ -319,7 +319,6 @@ Actions 的运行不是免费噪音：它会占排队位、把 Actions 页面刷
 | --- | --- | --- |
 | `ci.yml` | `push` 到 `dev` / `main`、任意 PR、手动 dispatch | 纯文档改动（`*.md`、`docs/**`）由 `paths-ignore` 跳过 |
 | `codeql.yml` | `push` / PR 到 `main`、每周一 cron | 仓库里的状态是 `disabled_manually`，实际不跑；要恢复先确认 Settings |
-| `geo-data-check.yml` | 每周一 cron | 接口查 `total_count` 为 0，从未触发过；cron 为何不生效要先排查，别以为它在跑 |
 
 ### 用例分配：`dev` 只跑单元测试
 

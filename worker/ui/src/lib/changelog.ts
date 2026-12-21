@@ -37,6 +37,26 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.14.0",
+    date: "2026-12-21",
+    title: "移除内置 IP 归属库，地区变量改为从节点名识别",
+    sections: [
+      {
+        label: "变更",
+        items: [
+          "`{flag}`、`{region}`、`{regionCode}` 不再查随 Worker 打包的离线 IPv4 地区库，改为从节点名里识别地区：已有的国旗 emoji，其次是独立的两位地区码（`HK`、`JP`，`UK` 归到 `GB`），再次是中文/英文地区名与常见城市名（`香港 01`、`Tokyo`、`Frankfurt`）。名字里读不出地区时这三个变量为空，模板预览会提示。",
+          "Worker 脚本不再携带 547 KB 的地区数据表，仓库也不再保存该表、生成脚本与每周巡检 workflow。",
+        ],
+      },
+      {
+        label: "升级注意",
+        items: [
+          "节点名里没有地区信息的节点（只写 `node01`、纯域名等）升级后不会再自动得到国旗与中文地区名，请在这类节点名里补上地区，或从模板里去掉这三个变量。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.13.21",
     date: "2026-12-21",
     title: "内置 IP 归属库更新到 2026-12-21",
