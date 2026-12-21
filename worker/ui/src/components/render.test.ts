@@ -20,7 +20,7 @@ import { TokenGate } from "./token-gate";
 import type { AppState, DashboardStats, SourceNodesResponse } from "../lib/types";
 
 const STATE: AppState = {
-  app: { name: "SubBoost Lite", version: "1.13.20" },
+  app: { name: "SubBoost Lite", version: "1.13.21" },
   sources: [
     {
       id: "s1",
@@ -93,7 +93,7 @@ describe("admin UI rendering", () => {
       )
     );
     expect(html).toContain("SubBoost Lite");
-    expect(html).toContain("v1.13.20");
+    expect(html).toContain("v1.13.21");
     expect(html).toContain("content");
   });
 

@@ -37,6 +37,19 @@ export type ChangelogEntry = {
 /** 新的在前。维护规则：发版时在最前面插一条，不要改历史条目。 */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.13.21",
+    date: "2026-12-21",
+    title: "内置 IP 归属库更新到 2026-12-21",
+    sections: [
+      {
+        label: "变更",
+        items: [
+          "内置 IP 归属地库同步到上游 2026-12-21 版本（区间数 311929 → 316095）：节点命名模板的 `{flag}` 与 `{region}` 按新数据判定，部分 IP 的国家/地区归属随之更新。",
+        ],
+      },
+    ],
+  },
+  {
     version: "1.13.20",
     date: "2026-12-20",
     title: "Reality 节点别名不再随订阅刷新轮换失效",
