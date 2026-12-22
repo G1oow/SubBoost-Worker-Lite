@@ -124,8 +124,8 @@ export function NodeNameTemplateEditor({
   );
 
   /*
-   * `{flag}` 在 Worker 侧是按内置 IP 库判断的；预览没有那份 1MB 数据，
-   * 所以直接用接口随节点带回的 `country` 建一个按 IP 查表的函数，
+   * `{flag}` 在 Worker 侧先看节点名，名字里读不出地区时才用线上 GeoIP 的结果；
+   * 预览不能联网，所以用接口随节点带回的 `country` 建一个按 IP 查表的函数，
    * 保证「预览算出来的名字」与「生成订阅时的名字」用同一套输入。
    */
   const countryByServer = React.useMemo(() => {
@@ -146,14 +146,7 @@ export function NodeNameTemplateEditor({
     if (nodes.length === 0) return null;
     const rendered = nodes.map(toPreviewNode);
     try {
-      return applyNodeNameTemplate(
-        rendered,
-        template,
-        (node) => node.name,
-        [],
-        sourceName,
-        lookupIpCountry
-      );
+      return applyNodeNameTemplate(rendered, template, (node) => node.name, [], sourceName, lookupIpCountry);
     } catch {
       return null;
     }
@@ -190,8 +183,8 @@ export function NodeNameTemplateEditor({
           <p className="text-sm font-medium text-fg-80">命名模板</p>
           <p className="mt-0.5 text-2xs text-fg-45">
             一条模板套给该源全部节点；留空表示不改名。{"{flag}"}、{"{region}"} 与{" "}
-            {"{regionCode}"} 先按 IP 归属地判断，查不到（域名节点、IPv6）时用节点名里的地区码；
-            {"{index}"} 是源内序号，写成 {"{index:2}"} 会补成 01。
+            {"{regionCode}"} 先从节点名里认地区（国旗 emoji、两位地区码、中文/英文地区名、常见城市名），
+            名字里读不出时再用线上 GeoIP 查 IP 归属地；{"{index}"} 是源内序号，写成 {"{index:2}"} 会补成 01。
           </p>
           {monitorVariables ? (
             <p className="mt-1 text-2xs text-fg-45">

@@ -98,7 +98,7 @@ describe("node summaries", () => {
 
   it("limits the number of returned summaries", () => {
     const nodes = Array.from({ length: 5 }, (_, index) => ssNode(`n${index}`, { port: 8000 + index }));
-    expect(collectNodeSummaries(nodes, undefined, undefined, undefined, 2)).toHaveLength(2);
+    expect(collectNodeSummaries(nodes, undefined, undefined, undefined, undefined, 2)).toHaveLength(2);
   });
 
   it("counts renamed nodes and ignores identity mismatches", () => {
@@ -310,50 +310,45 @@ describe("resolveNodeNames / 命名模板", () => {
 });
 
 describe("命名模板的 {flag}", () => {
-  // 伪造 IP 库：只认保留地址段，用例里不出现真实公网 IP
-  const ipCountry = (ip: string) => (ip === "198.51.100.10" ? "JP" : ip === "10.0.0.1" ? "HK" : "");
-
-  it("uses the injected IP country for {flag}", () => {
+  it("renders {flag} from the node name", () => {
     const node = {
       ...ssNode("东京 01", { server: "198.51.100.10" }),
       type: "vless",
     } as unknown as ParsedNode;
-    const resolved = resolveNodeNames([node], undefined, "{flag}{name}", undefined, ipCountry);
+    const resolved = resolveNodeNames([node], undefined, "{flag}{name}");
     expect(resolved.get(nodeRenameKey(node))).toEqual({ name: "🇯🇵东京 01", source: "template" });
   });
 
-  it("falls back to the node name when the IP has no country", () => {
+  it("falls back to the region code in the node name", () => {
     const node = {
       ...ssNode("HK 香港 01", { server: "example.com" }),
     } as unknown as ParsedNode;
-    const resolved = resolveNodeNames([node], undefined, "{flag}{name}", undefined, ipCountry);
+    const resolved = resolveNodeNames([node], undefined, "{flag}{name}");
     expect(resolved.get(nodeRenameKey(node))).toEqual({ name: "🇭🇰HK 香港 01", source: "template" });
   });
 
-  it("renders the Chinese region name through the same lookup", () => {
+  it("renders the Chinese region name from the node name", () => {
     const node = {
       ...ssNode("东京 01", { server: "198.51.100.10" }),
     } as unknown as ParsedNode;
-    const resolved = resolveNodeNames([node], undefined, "{region}", undefined, ipCountry);
+    const resolved = resolveNodeNames([node], undefined, "{region}");
     expect(resolved.get(nodeRenameKey(node))).toEqual({ name: "日本", source: "template" });
   });
 
-  it("carries the country on node summaries so the UI preview matches", () => {
+  it("uses the injected GeoIP lookup when the node name carries no region", () => {
+    // 伪造查表：只认保留地址段，用例里不出现真实公网 IP
+    const ipCountry = (ip: string) => (ip === "198.51.100.10" ? "JP" : "");
     const node = {
-      ...ssNode("东京 01", { server: "198.51.100.10" }),
+      ...ssNode("节点 01", { server: "198.51.100.10" }),
     } as unknown as ParsedNode;
-    const [summary] = collectNodeSummaries([node], undefined, undefined, undefined, 5, ipCountry);
-    expect(summary.country).toBe("JP");
+    const resolved = resolveNodeNames([node], undefined, "{flag}{name}", undefined, ipCountry);
+    expect(resolved.get(nodeRenameKey(node))).toEqual({ name: "🇯🇵节点 01", source: "template" });
 
-    const [unknown] = collectNodeSummaries(
-      [{ ...ssNode("东京 01", { server: "example.com" }) } as unknown as ParsedNode],
-      undefined,
-      undefined,
-      undefined,
-      5,
-      ipCountry
+    // 摘要带上线上查到的国家码，管理端预览才能和生成链路算出同一个名字
+    expect(collectNodeSummaries([node], undefined, "{flag}{name}", undefined, ipCountry)[0].country).toBe(
+      "JP"
     );
-    expect(unknown.country).toBeUndefined();
+    expect(collectNodeSummaries([node])[0].country).toBeUndefined();
   });
 });
 

@@ -8,8 +8,6 @@ import {
   nodeNameTemplateValues,
   regionCodeToFlag,
   renderNodeNameTemplate,
-  resolveNodeFlag,
-  resolveNodeRegion,
   validateNodeNameTemplate,
 } from "./node-name-template";
 import { isSubscriptionInfoNodeName } from "./subscription/info-node-name";
@@ -63,9 +61,9 @@ describe("nodeNameTemplateValues", () => {
       server: "198.51.100.10",
       port: "443",
       sourceName: "机场 A",
-      flag: "",
-      region: "",
-      regionCode: "",
+      flag: "🇭🇰",
+      region: "香港",
+      regionCode: "HK",
       monitorName: "",
       monitorUsed: "",
       monitorTotal: "",
@@ -253,7 +251,7 @@ describe("extractNodeFlag", () => {
   });
 
   it("returns empty when neither a flag nor a code is present", () => {
-    expect(extractNodeFlag("东京 01")).toBe("");
+    expect(extractNodeFlag("节点 01")).toBe("");
     expect(extractNodeFlag("")).toBe("");
   });
 
@@ -272,8 +270,8 @@ describe("{sourceName} 与 {flag}", () => {
   });
 
   it("marks both variables missing when no source name and no flag exist", () => {
-    const result = renderNodeNameTemplate(node({ name: "东京 01" }), "{sourceName}{flag}{name}");
-    expect(result.name).toBe("东京 01");
+    const result = renderNodeNameTemplate(node({ name: "节点 01" }), "{sourceName}{flag}{name}");
+    expect(result.name).toBe("节点 01");
     expect(result.missing).toEqual(["sourceName", "flag"]);
   });
 
@@ -297,124 +295,65 @@ describe("{sourceName} 与 {flag}", () => {
   });
 });
 
-describe("{flag} 按 IP 归属地判断", () => {
-  /** 伪造的 IP 库：把保留地址段映射到国家码，避免用例里出现真实公网 IP */
-  const ipCountry = (ip: string) => (ip === "198.51.100.10" ? "JP" : ip === "10.0.0.1" ? "HK" : "");
-
-  it("takes the country from the injected lookup", () => {
-    const result = renderNodeNameTemplate(node({ name: "东京 01" }), "{flag} {name}", undefined, ipCountry);
-    expect(result.name).toBe("🇯🇵 东京 01");
+describe("{flag} 按节点名判断地区", () => {
+  it("reads the region from a Chinese country name", () => {
+    const result = renderNodeNameTemplate(node({ name: "日本 东京 01" }), "{flag} {name}");
+    expect(result.name).toBe("🇯🇵 日本 东京 01");
     expect(result.missing).toEqual([]);
   });
 
-  it("prefers the IP result over a region code in the name", () => {
-    const result = renderNodeNameTemplate(
-      node({ name: "US 洛杉矶 01" }),
-      "{flag}{name}",
-      undefined,
-      ipCountry
-    );
-    expect(result.name).toBe("🇯🇵US 洛杉矶 01");
-  });
-
-  it("falls back to the name when the lookup has no answer", () => {
+  it("ignores the server address: a domain node still gets its flag from the name", () => {
     const result = renderNodeNameTemplate(
       node({ name: "HK 香港 01", server: "example.org" }),
-      "{flag}{name}",
-      undefined,
-      ipCountry
+      "{flag}{name}"
     );
     expect(result.name).toBe("🇭🇰HK 香港 01");
   });
 
-  it("marks {flag} missing when neither the IP nor the name yields a region", () => {
-    const result = renderNodeNameTemplate(
-      node({ name: "东京 01", server: "2001:db8::1" }),
-      "{flag}{name}",
-      undefined,
-      ipCountry
-    );
-    expect(result.name).toBe("东京 01");
+  it("marks {flag} missing when the name carries no region at all", () => {
+    const result = renderNodeNameTemplate(node({ name: "节点 01", server: "2001:db8::1" }), "{flag}{name}");
+    expect(result.name).toBe("节点 01");
     expect(result.missing).toEqual(["flag"]);
   });
 
-  it("keeps name-based inference when no lookup is injected", () => {
-    const result = renderNodeNameTemplate(node({ name: "JP 东京 01" }), "{flag} {name}");
-    expect(result.name).toBe("🇯🇵 JP 东京 01");
-  });
-
-  it("threads the lookup through applyNodeNameTemplate", () => {
-    const nodes = [
-      node({ name: "一号", server: "198.51.100.10" }),
-      node({ name: "二号", server: "10.0.0.1", port: 8443 }),
-    ];
-    const result = applyNodeNameTemplate(nodes, "{flag}{name}", keyOf, [], undefined, ipCountry);
-    expect(result.nodes.map((item) => item.name)).toEqual(["🇯🇵一号", "🇭🇰二号"]);
-    expect(result.hitCount).toBe(2);
+  it("prefers a flag emoji, then a two-letter code, then a name", () => {
+    expect(renderNodeNameTemplate(node({ name: "US 洛杉矶 01" }), "{flag}{name}").name).toBe(
+      "🇺🇸US 洛杉矶 01"
+    );
+    expect(renderNodeNameTemplate(node({ name: "东京 01" }), "{flag}{name}").name).toBe("🇯🇵东京 01");
+    expect(renderNodeNameTemplate(node({ name: "Tokyo 01" }), "{flag}{name}").name).toBe(
+      "🇯🇵Tokyo 01"
+    );
   });
 });
 
 describe("{region} 输出中文地区名", () => {
-  const ipCountry = (ip: string) => (ip === "198.51.100.10" ? "JP" : ip === "10.0.0.1" ? "HK" : "");
-
-  it("maps the IP country to a Chinese name", () => {
-    const result = renderNodeNameTemplate(
-      node({ name: "东京 01" }),
-      "{region}-{name}",
-      undefined,
-      ipCountry
-    );
-    expect(result.name).toBe("日本-东京 01");
+  it("maps the name region to a Chinese name", () => {
+    const result = renderNodeNameTemplate(node({ name: "日本 东京 01" }), "{region}-{name}");
+    expect(result.name).toBe("日本-日本 东京 01");
     expect(result.missing).toEqual([]);
   });
 
   it("falls back to the region code in the node name", () => {
-    expect(
-      renderNodeNameTemplate(node({ name: "HK 香港 01", server: "example.org" }), "{region}{name}")
-        .name
-    ).toBe("香港HK 香港 01");
+    expect(renderNodeNameTemplate(node({ name: "HK-01", server: "example.org" }), "{region}{name}").name).toBe(
+      "香港HK-01"
+    );
     expect(renderNodeNameTemplate(node({ name: "🇭🇰 香港 01", server: "example.org" }), "{region}").name).toBe(
       "香港"
     );
   });
 
-  it("prefers the IP over the name", () => {
-    const result = renderNodeNameTemplate(
-      node({ name: "US 洛杉矶 01" }),
-      "{region}{name}",
-      undefined,
-      ipCountry
-    );
-    expect(result.name).toBe("日本US 洛杉矶 01");
-  });
-
   it("stays empty and reports missing when nothing yields a code", () => {
-    const result = renderNodeNameTemplate(
-      node({ name: "东京 01", server: "2001:db8::1" }),
-      "{region}{name}",
-      undefined,
-      ipCountry
-    );
-    expect(result.name).toBe("东京 01");
+    const result = renderNodeNameTemplate(node({ name: "节点 01", server: "2001:db8::1" }), "{region}{name}");
+    expect(result.name).toBe("节点 01");
     expect(result.missing).toEqual(["region"]);
   });
 
   it("converts flag emoji in the name back to a code", () => {
     expect(extractNodeRegionCode("🇯🇵 东京 01")).toBe("JP");
     expect(extractNodeRegionCode("JP 东京 01")).toBe("JP");
-    expect(extractNodeRegionCode("东京 01")).toBe("");
+    expect(extractNodeRegionCode("节点 01")).toBe("");
     expect(extractNodeRegionCode("")).toBe("");
-  });
-
-  it("ignores a lookup that returns nothing usable", () => {
-    // 数据源异常时查表可能返回 undefined / 小写 / 非两位码，都不该让模板抛错
-    const broken = () => undefined as unknown as string;
-    expect(resolveNodeFlag({ ip: "198.51.100.10", name: "HK 香港 01" }, broken)).toBe("🇭🇰");
-    expect(resolveNodeRegion({ ip: "198.51.100.10", name: "HK 香港 01" }, broken)).toBe("香港");
-
-    const lower = () => "jp";
-    expect(resolveNodeRegion({ ip: "198.51.100.10", name: "" }, lower)).toBe("日本");
-    expect(resolveNodeRegion({ ip: "198.51.100.10", name: "" }, () => "JPN")).toBe("");
   });
 
   it("treats a missing node object as empty values", () => {
@@ -423,9 +362,100 @@ describe("{region} 输出中文地区名", () => {
   });
 });
 
-describe("{domain} 与 {regionCode}", () => {
-  const ipCountry = (ip: string) => (ip === "198.51.100.10" ? "JP" : "");
+describe("地区名匹配", () => {
+  it("recognises Chinese country names, aliases and cities", () => {
+    expect(extractNodeRegionCode("香港 01")).toBe("HK");
+    expect(extractNodeRegionCode("澳大利亚 悉尼 01")).toBe("AU");
+    expect(extractNodeRegionCode("印尼 雅加达 01")).toBe("ID");
+    expect(extractNodeRegionCode("东京 01")).toBe("JP");
+    expect(extractNodeRegionCode("首尔 01")).toBe("KR");
+  });
 
+  it("recognises English country names and city names, case-insensitively", () => {
+    expect(extractNodeRegionCode("Hong Kong 01")).toBe("HK");
+    expect(extractNodeRegionCode("united states 01")).toBe("US");
+    expect(extractNodeRegionCode("Frankfurt 01")).toBe("DE");
+    expect(extractNodeRegionCode("Tokyo 01")).toBe("JP");
+  });
+
+  it("keeps the longer name when one is a prefix of another", () => {
+    expect(extractNodeRegionCode("印度尼西亚 01")).toBe("ID");
+    expect(extractNodeRegionCode("中国香港 01")).toBe("HK");
+    expect(extractNodeRegionCode("South Korea 01")).toBe("KR");
+  });
+
+  it("does not match inside unrelated words", () => {
+    expect(extractNodeRegionCode("Indianapolis 01")).toBe("");
+    expect(extractNodeRegionCode("节点 01")).toBe("");
+  });
+
+  it("normalises the UK alias to GB", () => {
+    expect(extractNodeRegionCode("UK 01")).toBe("GB");
+    expect(extractNodeFlag("UK 01")).toBe("🇬🇧");
+  });
+});
+
+describe("线上查表兜底", () => {
+  /** 伪造的线上 GeoIP 结果：只认保留地址段，用例里不出现真实公网 IP */
+  const lookup = (ip: string) => (ip === "198.51.100.10" ? "JP" : ip === "10.0.0.1" ? "HK" : "");
+
+  it("uses the lookup when the node name carries no region", () => {
+    const result = renderNodeNameTemplate(
+      node({ name: "节点 01", server: "198.51.100.10" }),
+      "{flag} {name}",
+      undefined,
+      lookup
+    );
+    expect(result.name).toBe("🇯🇵 节点 01");
+    expect(result.missing).toEqual([]);
+  });
+
+  it("keeps the region read from the name over the lookup", () => {
+    const result = renderNodeNameTemplate(
+      node({ name: "HK 香港 01", server: "198.51.100.10" }),
+      "{flag}{name}",
+      undefined,
+      lookup
+    );
+    expect(result.name).toBe("🇭🇰HK 香港 01");
+  });
+
+  it("renders {region} and {regionCode} from the lookup too", () => {
+    const values = nodeNameTemplateValues(
+      node({ name: "节点 01", server: "10.0.0.1" }),
+      undefined,
+      lookup
+    );
+    expect(values.regionCode).toBe("HK");
+    expect(values.region).toBe("香港");
+    expect(values.flag).toBe("🇭🇰");
+  });
+
+  it("stays empty when the lookup answers nothing usable", () => {
+    const broken = () => undefined as unknown as string;
+    expect(renderNodeNameTemplate(node({ name: "节点 01" }), "{flag}{name}", undefined, broken).missing).toEqual([
+      "flag",
+    ]);
+    expect(renderNodeNameTemplate(node({ name: "节点 01" }), "{region}", undefined, () => "jp").name).toBe(
+      "日本"
+    );
+    expect(renderNodeNameTemplate(node({ name: "节点 01" }), "{region}", undefined, () => "JPN").missing).toEqual([
+      "region",
+    ]);
+  });
+
+  it("threads the lookup through applyNodeNameTemplate", () => {
+    const nodes = [
+      node({ name: "一号", server: "198.51.100.10" }),
+      node({ name: "二号", server: "10.0.0.1", port: 8443 }),
+    ];
+    const result = applyNodeNameTemplate(nodes, "{flag}{name}", keyOf, [], undefined, lookup);
+    expect(result.nodes.map((item) => item.name)).toEqual(["🇯🇵一号", "🇭🇰二号"]);
+    expect(result.hitCount).toBe(2);
+  });
+});
+
+describe("{domain} 与 {regionCode}", () => {
   it("takes the domain only from a hostname, never from an IP", () => {
     expect(extractNodeDomain("example.org")).toBe("example.org");
     expect(extractNodeDomain("198.51.100.10")).toBe("");
@@ -448,28 +478,21 @@ describe("{domain} 与 {regionCode}", () => {
     expect(ipNode.missing).toEqual(["domain"]);
   });
 
-  it("derives {regionCode} from the IP first, then from the node name", () => {
-    expect(
-      renderNodeNameTemplate(node({ name: "香港 01" }), "{regionCode}", undefined, ipCountry).name
-    ).toBe("JP");
-    expect(
-      renderNodeNameTemplate(node({ name: "HK 香港 01", server: "example.org" }), "{regionCode}").name
-    ).toBe("HK");
-    expect(
-      renderNodeNameTemplate(node({ name: "🇸🇬 新加坡 01", server: "example.org" }), "{regionCode}")
-        .name
-    ).toBe("SG");
-
-    const missing = renderNodeNameTemplate(
-      node({ name: "东京 01", server: "example.org" }),
-      "{regionCode}{name}"
+  it("derives {regionCode} from the node name", () => {
+    expect(renderNodeNameTemplate(node({ name: "HK 香港 01", server: "example.org" }), "{regionCode}").name).toBe(
+      "HK"
     );
-    expect(missing.name).toBe("东京 01");
+    expect(renderNodeNameTemplate(node({ name: "🇸🇬 新加坡 01", server: "example.org" }), "{regionCode}").name).toBe(
+      "SG"
+    );
+
+    const missing = renderNodeNameTemplate(node({ name: "节点 01", server: "example.org" }), "{regionCode}{name}");
+    expect(missing.name).toBe("节点 01");
     expect(missing.missing).toEqual(["regionCode"]);
   });
 
   it("keeps {flag} / {region} / {regionCode} on the same region code", () => {
-    const values = nodeNameTemplateValues(node({ name: "东京 01" }), undefined, ipCountry);
+    const values = nodeNameTemplateValues(node({ name: "东京 01" }));
     expect(values.regionCode).toBe("JP");
     expect(values.region).toBe("日本");
     expect(values.flag).toBe("🇯🇵");

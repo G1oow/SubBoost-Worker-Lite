@@ -29,21 +29,15 @@ links to external ecosystem resources.
 The public source includes rule catalog identifiers and URLs for discovery and
 configuration. It does not vendor the complete upstream rule dataset.
 
-## IP Geolocation Data
+## GeoIP Lookup (runtime, optional)
 
-The node naming template's `{flag}` variable resolves a node's IPv4 address to a
-country/region code using an offline table that ships with the Worker.
+When a node naming template uses `{flag}`, `{region}` or `{regionCode}` and the node
+name carries no region, the Worker may query a public GeoIP HTTP API with the node's
+IPv4 address to fill the gap. No dataset is vendored with the source; results are cached
+in Workers KV and a failed lookup simply leaves the variables empty.
 
-- Source dataset: `user-country` from https://github.com/sapics/ip-location-db
-- License: Public Domain Dedication and License v1.0 (PDDL-1.0),
-  https://opendatacommons.org/licenses/pddl/1.0/
-- Compiled upstream from public routing data (RIR/NRO delegated statistics,
-  Route Views, RIPE RIS) and network operators' geofeeds (RFC 8805 / RFC 9632).
-
-Only the derived IPv4 country table is vendored, as a compressed range list in
-`packages/core/src/geo/ip-country-data.ts`. Regenerate it with
-`node scripts/build-ip-country-data.cjs`; the generated header records the source
-URL, the dataset version and the SHA-256 of the source file.
+- https://api.country.is — country lookup HTTP API
+- https://ipwho.is — IP geolocation HTTP API
 
 ## Compatibility Research
 

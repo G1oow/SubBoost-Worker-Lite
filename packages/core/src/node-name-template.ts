@@ -1,6 +1,6 @@
 import { makeUniqueName } from "./subscription/node-source-state";
 import { isSubscriptionInfoNodeName, splitMonitorTrafficTail } from "./subscription/info-node-name";
-import { zhCountryName } from "./country-names-zh";
+import { COUNTRY_NAMES_ZH, zhCountryName } from "./country-names-zh";
 // 监控节点靠 `_monitor*` 内部键识别：旧快照没有尾巴键时还能退回原名里的尾巴
 import {
   MONITOR_LEFT_KEY,
@@ -79,8 +79,8 @@ export const NODE_NAME_TEMPLATE_MONITOR_VARIABLES = [
 /**
  * IPv4 → 两位国家/地区码的查表函数；查不到返回空串。
  *
- * 结构化声明而不是从 `./geo/ip-country` 导入类型：那个模块带着 1MB 的离线库，
- * 一旦被这里 import，管理端 SPA 也会把它打进产物。数据只由 Worker 侧注入。
+ * 只由调用方注入（Worker 用线上 GeoIP 结果建，管理端预览用接口随节点带回的 `country`）：
+ * core 自己不联网，也不带任何数据表。
  */
 export type NodeIpCountryLookup = (ip: string) => string;
 
@@ -127,6 +127,98 @@ const VARIABLE_PATTERN = /\{([A-Za-z]+)(?::(\d*))?\}/g;
 const FLAG_EMOJI_PATTERN = /\p{Regional_Indicator}{2}/u;
 // 没有 emoji 时退而找独立的两位地区码（JP / HK …）；机场名里这种独立两字母词基本就是地区码
 const REGION_CODE_PATTERN = /\b([A-Za-z]{2})\b/;
+/*
+ * 从节点名里猜地区：机场基本都会把地区写进节点名（`香港 01`、`JP 东京`、`🇯🇵 东京`），
+ * 所以 `{flag}` / `{region}` / `{regionCode}` 不看 IP 归属地，只读名字里的三种线索：
+ * 国旗 emoji → 独立两位地区码 → 中文/英文地区名与常见城市名。
+ * 不依赖离线库、构建产物或外部请求，名字怎么写就怎么判。
+ */
+
+/** 两位码里唯一需要改写的常见写法：UK 不是 ISO 码，换成 GB 才拿得到英国旗 */
+const REGION_CODE_ALIASES: Readonly<Record<string, string>> = { UK: "GB" };
+
+/**
+ * 中文/英文地区名与机场常用城市名 → 两位码。
+ *
+ * 中文国家名由 `COUNTRY_NAMES_ZH` 反查补齐，这里只写它没有的别名、城市与英文名；
+ * 英文名用 `\b` 词边界匹配，避免 `India` 命中 `Indianapolis`。
+ */
+const REGION_NAME_ALIASES: ReadonlyArray<readonly [string, string]> = [
+  ["中国香港", "HK"], ["中国澳门", "MO"], ["中国台湾", "TW"], ["中国大陆", "CN"],
+  ["澳洲", "AU"], ["印尼", "ID"], ["南韩", "KR"], ["北韩", "KP"], ["朝鲜", "KP"], ["俄国", "RU"],
+  ["大马", "MY"], ["迪拜", "AE"], ["沙特", "SA"], ["孟加拉", "BD"], ["哈萨克", "KZ"],
+  ["东京", "JP"], ["大阪", "JP"], ["名古屋", "JP"], ["埼玉", "JP"],
+  ["首尔", "KR"], ["釜山", "KR"], ["春川", "KR"],
+  ["台北", "TW"], ["新北", "TW"], ["台中", "TW"], ["高雄", "TW"],
+  ["洛杉矶", "US"], ["圣何塞", "US"], ["硅谷", "US"], ["西雅图", "US"], ["纽约", "US"],
+  ["达拉斯", "US"], ["芝加哥", "US"], ["凤凰城", "US"], ["亚特兰大", "US"], ["迈阿密", "US"],
+  ["华盛顿", "US"], ["波特兰", "US"], ["拉斯维加斯", "US"],
+  ["法兰克福", "DE"], ["慕尼黑", "DE"], ["柏林", "DE"],
+  ["伦敦", "GB"], ["曼彻斯特", "GB"], ["巴黎", "FR"], ["马赛", "FR"],
+  ["阿姆斯特丹", "NL"], ["布鲁塞尔", "BE"], ["苏黎世", "CH"], ["维也纳", "AT"],
+  ["斯德哥尔摩", "SE"], ["莫斯科", "RU"], ["圣彼得堡", "RU"],
+  ["悉尼", "AU"], ["墨尔本", "AU"], ["多伦多", "CA"], ["温哥华", "CA"], ["蒙特利尔", "CA"],
+  ["孟买", "IN"], ["新德里", "IN"], ["班加罗尔", "IN"], ["曼谷", "TH"], ["吉隆坡", "MY"],
+  ["雅加达", "ID"], ["马尼拉", "PH"], ["胡志明", "VN"], ["河内", "VN"], ["金边", "KH"],
+  ["Hong Kong", "HK"], ["HongKong", "HK"], ["Macau", "MO"], ["Macao", "MO"],
+  ["Taiwan", "TW"], ["Taipei", "TW"], ["China", "CN"], ["Japan", "JP"], ["Tokyo", "JP"],
+  ["Osaka", "JP"], ["Nagoya", "JP"], ["Korea", "KR"], ["South Korea", "KR"], ["North Korea", "KP"],
+  ["Seoul", "KR"], ["Busan", "KR"], ["Singapore", "SG"], ["Malaysia", "MY"],
+  ["Kuala Lumpur", "MY"], ["Thailand", "TH"], ["Bangkok", "TH"], ["Vietnam", "VN"],
+  ["Ho Chi Minh", "VN"], ["Hanoi", "VN"], ["Philippines", "PH"], ["Manila", "PH"],
+  ["Indonesia", "ID"], ["Jakarta", "ID"], ["India", "IN"], ["Mumbai", "IN"], ["Delhi", "IN"],
+  ["Bangalore", "IN"], ["Pakistan", "PK"], ["Bangladesh", "BD"], ["Sri Lanka", "LK"],
+  ["Nepal", "NP"], ["Cambodia", "KH"], ["Myanmar", "MM"], ["Laos", "LA"], ["Mongolia", "MN"],
+  ["Kazakhstan", "KZ"], ["Uzbekistan", "UZ"], ["Australia", "AU"], ["Sydney", "AU"],
+  ["Melbourne", "AU"], ["New Zealand", "NZ"], ["United States", "US"], ["USA", "US"],
+  ["America", "US"], ["Los Angeles", "US"], ["San Jose", "US"], ["Silicon Valley", "US"],
+  ["Seattle", "US"], ["New York", "US"], ["Dallas", "US"], ["Chicago", "US"], ["Phoenix", "US"],
+  ["Atlanta", "US"], ["Miami", "US"], ["Washington", "US"], ["Portland", "US"],
+  ["Las Vegas", "US"], ["Canada", "CA"], ["Toronto", "CA"], ["Vancouver", "CA"],
+  ["Montreal", "CA"], ["Mexico", "MX"], ["Brazil", "BR"], ["Argentina", "AR"], ["Chile", "CL"],
+  ["Colombia", "CO"], ["Peru", "PE"], ["United Kingdom", "GB"], ["Britain", "GB"],
+  ["England", "GB"], ["London", "GB"], ["Manchester", "GB"], ["Germany", "DE"],
+  ["Frankfurt", "DE"], ["Munich", "DE"], ["Berlin", "DE"], ["France", "FR"], ["Paris", "FR"],
+  ["Italy", "IT"], ["Spain", "ES"], ["Portugal", "PT"], ["Netherlands", "NL"], ["Holland", "NL"],
+  ["Amsterdam", "NL"], ["Belgium", "BE"], ["Switzerland", "CH"], ["Austria", "AT"],
+  ["Sweden", "SE"], ["Norway", "NO"], ["Denmark", "DK"], ["Finland", "FI"], ["Iceland", "IS"],
+  ["Ireland", "IE"], ["Poland", "PL"], ["Czechia", "CZ"], ["Czech Republic", "CZ"],
+  ["Hungary", "HU"], ["Romania", "RO"], ["Greece", "GR"], ["Ukraine", "UA"], ["Belarus", "BY"],
+  ["Russia", "RU"], ["Moscow", "RU"], ["Turkey", "TR"], ["Turkiye", "TR"], ["Israel", "IL"],
+  ["Iran", "IR"], ["Iraq", "IQ"], ["Saudi Arabia", "SA"], ["United Arab Emirates", "AE"],
+  ["UAE", "AE"], ["Dubai", "AE"], ["Qatar", "QA"], ["Kuwait", "KW"], ["Bahrain", "BH"],
+  ["Oman", "OM"], ["Jordan", "JO"], ["Lebanon", "LB"], ["Egypt", "EG"], ["Morocco", "MA"],
+  ["Tunisia", "TN"], ["Algeria", "DZ"], ["Nigeria", "NG"], ["Kenya", "KE"],
+  ["South Africa", "ZA"], ["Ghana", "GH"], ["Tanzania", "TZ"], ["Ethiopia", "ET"],
+];
+
+/** 名称 → 两位码：显式别名优先，中文地区名再把 `COUNTRY_NAMES_ZH` 反查补齐 */
+const REGION_CODE_BY_NAME: ReadonlyMap<string, string> = (() => {
+  const map = new Map<string, string>();
+  for (const [name, code] of REGION_NAME_ALIASES) map.set(name.toLowerCase(), code);
+  for (const [code, name] of Object.entries(COUNTRY_NAMES_ZH)) {
+    if (!map.has(name.toLowerCase())) map.set(name.toLowerCase(), code);
+  }
+  return map;
+})();
+
+// 别名与应用顺序：长的排前面，同一起点上 `中国香港` 先于 `中国`；
+// ASCII 名字加词边界，中文没有词边界，直接按子串匹配
+/** 正则元字符转义：英文别名里的 `.`、`(` 这类字符不能当模式元字符 */
+function escapeRegExpSource(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+const REGION_NAME_PATTERN = new RegExp(
+  [...REGION_CODE_BY_NAME.keys()]
+    .sort((a, b) => b.length - a.length)
+    .map((name) =>
+      /^[\x20-\x7e]+$/.test(name) ? `\\b${escapeRegExpSource(name)}\\b` : escapeRegExpSource(name)
+    )
+    .join("|"),
+  "i"
+);
+
 
 /** 变量名大小写不敏感：`{sourceName}` 与 `{sourcename}` 都能用，避免手写驼峰出错 */
 const VARIABLE_BY_LOWER = new Map<string, NodeNameTemplateVariable>(
@@ -155,30 +247,24 @@ export function regionCodeToFlag(code: string): string {
     .join("");
 }
 
-/**
- * 从节点名里取地区国旗——`{flag}` 的**兜底**来源。
- *
- * 顺序：名字里已有的国旗 emoji 优先；没有就找独立的两位地区码并换算成国旗。
- * 两者都没有则置空——`{flag}` 取不到值时不硬编造，界面上会提示该变量为空。
- *
- * 正常情况下 `{flag}` 先查 IP 归属地，只有 IP 查不到（域名、IPv6、保留地址）才落到这里；
- * 取值入口见 `nodeNameTemplateValues`，与 `{region}` / `{regionCode}` 共用同一套判定。
- */
-export function extractNodeFlag(name: string): string {
-  const value = name.trim();
-  if (!value) return "";
-  const emoji = FLAG_EMOJI_PATTERN.exec(value);
-  if (emoji) return emoji[0];
-  const code = REGION_CODE_PATTERN.exec(value);
-  if (!code) return "";
-  return regionCodeToFlag(code[1]);
+/** 两位码规范化：大写 + UK→GB；格式不是两位字母时返回空串 */
+function normalizeRegionCode(code: string): string {
+  const upper = code.trim().toUpperCase();
+  if (!REGION_CODE_ONLY_PATTERN.test(upper)) return "";
+  return REGION_CODE_ALIASES[upper] ?? upper;
+}
+
+/** 从节点名里的中文/英文地区名或城市名取两位码；没有命中返回空串 */
+function regionCodeFromName(value: string): string {
+  const hit = REGION_NAME_PATTERN.exec(value);
+  return hit ? (REGION_CODE_BY_NAME.get(hit[0].toLowerCase()) ?? "") : "";
 }
 
 /**
- * 从节点名里取两位地区码：国旗 emoji 先换算回字母，其次找独立的两位码。
+ * 从节点名里取两位地区码：国旗 emoji → 独立的两位码 → 中文/英文地区名与城市名。
  *
- * `{region}` 的中文名需要「码」而不是「emoji」，所以单独提供这个函数；
- * `extractNodeFlag` 仍保留原来的 emoji 直出行为，避免动到既有输出。
+ * `{flag}` / `{region}` / `{regionCode}` 共用这一份判定，只是输出形态不同；
+ * 名字里读不出地区就返回空串，界面按「变量取不到值」提示，不硬编造。
  */
 export function extractNodeRegionCode(name: string): string {
   const value = name.trim();
@@ -188,59 +274,22 @@ export function extractNodeRegionCode(name: string): string {
     const letters = [...emoji[0]]
       .map((letter) => String.fromCharCode((letter.codePointAt(0) ?? 0) - 0x1f1e6 + 65))
       .join("");
-    if (REGION_CODE_ONLY_PATTERN.test(letters)) return letters;
+    const code = normalizeRegionCode(letters);
+    if (code) return code;
   }
   const code = REGION_CODE_PATTERN.exec(value);
-  return code ? code[1].toUpperCase() : "";
-}
-
-/** IP 库给出的国家码，规范成大写两位码；取不到或格式不对返回空串 */
-function countryCodeFromIp(ip: string, lookupIpCountry?: NodeIpCountryLookup): string {
-  if (!lookupIpCountry || !ip) return "";
-  const code = (lookupIpCountry(ip) ?? "").trim().toUpperCase();
-  return REGION_CODE_ONLY_PATTERN.test(code) ? code : "";
+  if (code) return normalizeRegionCode(code[1]);
+  return regionCodeFromName(value);
 }
 
 /**
- * `{flag}` 的取值顺序：先按 IP 查离线国家/地区库，查不到再退回节点名推断。
+ * 从节点名里取地区国旗——`{flag}` 的取值来源。
  *
- * 为什么不反过来（先看名字）：机场会在名字里写字面地区码（`US`、`HK`），
- * 但那常常是营销标签而不是落地机房；IP 库是实测归属，优先它更可信，
- * 而名字推断保留为兜底，让域名节点和 IPv6 节点的行为不退化。
+ * 判定与 `extractNodeRegionCode` 完全相同，只是把码位换成国旗 emoji；
+ * 取不到时返回空串，不硬编造。
  */
-export function resolveNodeFlag(
-  params: { ip: string; name: string },
-  lookupIpCountry?: NodeIpCountryLookup
-): string {
-  const fromIp = regionCodeToFlag(countryCodeFromIp(params.ip, lookupIpCountry));
-  return fromIp || extractNodeFlag(params.name);
-}
-
-/**
- * `{region}`：把地区码翻成中文地区名，取值顺序与 `{flag}` 完全一致。
- *
- * 两者共用同一套「先 IP 后名字」的判定，只是为了输出形态不同（emoji / 中文）而分开；
- * 表里没有的码位返回空串，界面会按「变量取不到值」提示，而不是印出一个英文码。
- */
-export function resolveNodeRegion(
-  params: { ip: string; name: string },
-  lookupIpCountry?: NodeIpCountryLookup
-): string {
-  const code = countryCodeFromIp(params.ip, lookupIpCountry) || extractNodeRegionCode(params.name);
-  return zhCountryName(code);
-}
-
-/**
- * `{regionCode}`：两位地区码（HK / JP / US），取值顺序与 `{flag}` / `{region}` 一致。
- *
- * 同一个码位有三种输出：`{flag}` 给 emoji、`{region}` 给中文、这里给短代号，
- * 「HK01」这类编号命名要靠它。取不到时返回空串，界面按「变量取不到值」提示。
- */
-export function resolveNodeRegionCode(
-  params: { ip: string; name: string },
-  lookupIpCountry?: NodeIpCountryLookup
-): string {
-  return countryCodeFromIp(params.ip, lookupIpCountry) || extractNodeRegionCode(params.name);
+export function extractNodeFlag(name: string): string {
+  return regionCodeToFlag(extractNodeRegionCode(name));
 }
 
 /**
@@ -284,14 +333,21 @@ function extractPort(port: unknown): string {
   return "";
 }
 
+/** 注入的查表结果规范成大写两位码：名字里读不出地区时才用，取不到或格式不对返回空串 */
+function countryCodeFromIp(ip: string, lookupIpCountry?: NodeIpCountryLookup): string {
+  if (!lookupIpCountry || !ip) return "";
+  const code = (lookupIpCountry(ip) ?? "").trim().toUpperCase();
+  return REGION_CODE_ONLY_PATTERN.test(code) ? code : "";
+}
+
 /**
  * 取出模板可用的变量值；端口与序号统一转字符串，取不到的为空串。
  *
  * `sourceName` 来自源记录而非节点：生成时按源传进来，所以同一个节点在不同源里
  * 会得到不同的 `{sourceName}`——这正是它和 `{name}` 的区别。
  *
- * `lookupIpCountry` 由调用方注入（Worker 传离线库、管理端预览传接口带回的国家码），
- * 不传时 `{flag}` 退化为纯名字推断。
+ * `lookupIpCountry` 由调用方注入（Worker 传线上 GeoIP 的结果，管理端预览传接口随节点
+ * 带回的 `country`）：只有节点名里读不出地区时才用它——名字优先，接口只是兜底。
  *
  * `index` 是调用方算好的源内序号（1 起）。不传时 `{index}` 为空并记为缺失，
  * 而不是凭空编一个 1——预览与生成都必须用同一份编号，宁可提示也不要错位。
@@ -306,8 +362,8 @@ export function nodeNameTemplateValues(
   const server = readString(record, "server");
   const originName = readString(record, "name");
   const ip = extractNodeIp(server);
-  // `{flag}` / `{region}` / `{regionCode}` 共用同一套「先 IP 后名字」的判定，只差输出形态
-  const regionCode = resolveNodeRegionCode({ ip, name: originName }, lookupIpCountry);
+  // `{flag}` / `{region}` / `{regionCode}` 共用同一份码：先看节点名，读不出再问注入的查表
+  const regionCode = extractNodeRegionCode(originName) || countryCodeFromIp(ip, lookupIpCountry);
   return {
     name: originName,
     protocol: readString(record, "type").trim(),
@@ -430,8 +486,8 @@ function joinMonitorName(body: string, tail: string): string {
  *
  * `reserved` 是已被占用的名字（典型是逐节点手动改名），模板产物不会顶掉它们；
  * `sourceName` 供 `{sourceName}` 使用，按源传入（同一个节点在不同源里取值不同）；
- * `lookupIpCountry` 供 `{flag}` / `{region}` / `{regionCode}` 使用，由调用方注入
- * （见 `nodeNameTemplateValues`）；`indices` 是 `{index}` 的序号表（键同 `keyOf`），
+ * `lookupIpCountry` 供 `{flag}` / `{region}` / `{regionCode}` 兜底，由调用方注入；
+ * `indices` 是 `{index}` 的序号表（键同 `keyOf`），
  * 不传就按本批位置从 1 编起。生成链路会把被手动改名挤掉的节点也留在表里，
  * 所以改一个名字不会让后面节点的编号整体前移。
  * 没被模板改动的节点保持原名，即使重名也不加后缀。

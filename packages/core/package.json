@@ -1,6 +1,6 @@
 {
   "name": "@subboost/core",
-  "version": "1.13.20",
+  "version": "1.14.0",
   "license": "AGPL-3.0-only",
   "private": true,
   "type": "module",
@@ -8,7 +8,6 @@
     ".": "./src/index.ts",
     "./api/*": "./src/api/*.ts",
     "./config/*": "./src/config/*.ts",
-    "./geo/*": "./src/geo/*.ts",
     "./generator": "./src/generator/index.ts",
     "./generator/*": "./src/generator/*.ts",
     "./generator/yaml-semantics": "./src/generator/yaml-semantics.ts",

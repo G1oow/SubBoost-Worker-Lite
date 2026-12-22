@@ -1,6 +1,6 @@
 import { infoNodeKeyCore, isSubscriptionInfoNodeName } from "@subboost/core/subscription/info-node-name";
 import { getNodeOriginName, getNodeSourceIds, ORIGIN_NAME_KEY } from "@subboost/core/subscription/node-source-state";
-import { applyNodeNameTemplate } from "@subboost/core/node-name-template";
+import { applyNodeNameTemplate, type NodeIpCountryLookup } from "@subboost/core/node-name-template";
 import {
   MONITOR_LEFT_KEY,
   MONITOR_PERCENT_KEY,
@@ -9,7 +9,6 @@ import {
   MONITOR_TRAFFIC_TAIL_KEY,
   MONITOR_USED_KEY,
 } from "@subboost/core/subscription/monitor-traffic-nodes";
-import { lookupIpCountry, type IpCountryLookup } from "@subboost/core/geo/ip-country";
 import type { ParsedNode } from "@subboost/core/types/node";
 import {
   MAX_NODE_NAME_LENGTH,
@@ -150,15 +149,12 @@ function sourceIndices(nodes: readonly ParsedNode[]): Map<string, number> {
   return indices;
 }
 
-/**
- * `ipCountry` 默认用仓库内置的离线 IP 库；单测传伪造实现，避免把真实公网 IP 写进用例。
- */
 export function resolveNodeNames(
   nodes: readonly ParsedNode[],
   renames?: NodeRenames,
   template?: string,
   sourceName?: string,
-  ipCountry: IpCountryLookup = lookupIpCountry
+  ipCountry?: NodeIpCountryLookup
 ): ResolvedNodeNames {
   const resolved: ResolvedNodeNames = new Map();
   const hasRenames = Boolean(renames && Object.keys(renames).length > 0);
@@ -247,8 +243,8 @@ function monitorSummaryOf(node: ParsedNode): NodeSummary["monitor"] | undefined 
 /**
  * 按「已解析的显示名表」构造节点摘要；改名来源一并带出，供界面区分手动与模板。
  *
- * `country` 是 IP 库给出的两位国家/地区码：管理端的模板预览要用它算 `{flag}`，
- * 才能和生成链路算出同一个名字（否则预览会退回名字推断，出现前后不一致）。
+ * `country` 是线上 GeoIP 查到的两位码（只有节点名里读不出地区的 IPv4 节点才有）：
+ * 管理端的模板预览拿它算 `{flag}`，才能和生成链路算出同一个名字。
  */
 export function toNodeSummary(
   node: ParsedNode,
@@ -256,7 +252,7 @@ export function toNodeSummary(
   template?: string,
   sourceName?: string,
   resolved?: ResolvedNodeNames,
-  ipCountry: IpCountryLookup = lookupIpCountry
+  ipCountry?: NodeIpCountryLookup
 ): NodeSummary {
   const key = nodeRenameKey(node);
   // 升级前的指纹（只有 Reality 轮换字段参与计算时才有值）：前端拿它认出已保存的旧条目
@@ -269,7 +265,7 @@ export function toNodeSummary(
   );
   const name = hit?.name ?? originName;
   const server = nodeServer(node);
-  const country = server ? ipCountry(server) : "";
+  const country = server && ipCountry ? ipCountry(server) : "";
   const monitor = monitorSummaryOf(node);
   const monitorServerId = monitorServerIdOf(node);
   return {
@@ -294,8 +290,8 @@ export function collectNodeSummaries(
   renames?: NodeRenames,
   template?: string,
   sourceName?: string,
-  limit = MAX_PREVIEW_NODES,
-  ipCountry: IpCountryLookup = lookupIpCountry
+  ipCountry?: NodeIpCountryLookup,
+  limit = MAX_PREVIEW_NODES
 ): NodeSummary[] {
   // 只对要展示的这批节点求值：模板去重是按整源的，所以用整份 nodes 算解析表，
   // 再截断输出，保证「第 N 个节点的重名后缀」与生成链路一致。
@@ -310,7 +306,7 @@ export function countRenamedNodes(
   renames?: NodeRenames,
   template?: string,
   sourceName?: string,
-  ipCountry: IpCountryLookup = lookupIpCountry
+  ipCountry?: NodeIpCountryLookup
 ): number {
   return resolveNodeNames(nodes, renames, template, sourceName, ipCountry).size;
 }
