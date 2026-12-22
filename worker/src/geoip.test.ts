@@ -159,4 +159,13 @@ describe("createGeoIpLookup", () => {
     expect(peak).toBeLessThanOrEqual(4);
     expect(lookup(ips[0])).toBe("FR");
   });
+
+  it("stops starting new lookups once the overall deadline has passed", async () => {
+    // deadlineMs: -1 等价于「预算一开始就耗尽」：一个接口都不该打
+    const fetchImpl = fetchStub(() => jsonResponse({ country: "US" }));
+    const ips = Array.from({ length: 8 }, (_, index) => `198.51.100.${index + 40}`);
+    const lookup = await createGeoIpLookup({ ips, deadlineMs: -1, fetchImpl });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(lookup(ips[0])).toBe("");
+  });
 });

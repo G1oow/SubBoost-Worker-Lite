@@ -33,6 +33,12 @@ export const GEOIP_CACHE_TTL_SECONDS = 30 * 24 * 60 * 60;
 export const GEOIP_FAILURE_TTL_SECONDS = 60 * 60;
 /** 单次查询超时：订阅生成不能被第三方接口拖住 */
 const GEOIP_TIMEOUT_MS = 2500;
+/**
+ * 整个调用的总预算。并发是 4，单 IP 最坏要串行试两个接口（2 × 2.5s），
+ * 没有总预算时 40 个 IP 最坏能拖住一次订阅生成几十秒；超预算的 IP 本次按查不到处理，
+ * 也不写缓存，下次请求再试。
+ */
+export const GEOIP_DEADLINE_MS = 3500;
 /** 一次调用最多查多少个 IP：Workers 免费版每请求 50 个子请求，余量留给上游抓取与 KV */
 export const GEOIP_MAX_LOOKUPS = 40;
 const GEOIP_CONCURRENCY = 4;
@@ -97,6 +103,7 @@ export type GeoIpLookupOptions = {
   /** 单测可缩短；线上用默认值 */
   cacheTtlSeconds?: number;
   failureTtlSeconds?: number;
+  deadlineMs?: number;
 };
 
 /**
@@ -110,6 +117,8 @@ export async function createGeoIpLookup(options: GeoIpLookupOptions): Promise<Ge
   const fetchImpl = options.fetchImpl ?? fetch;
   const successTtl = options.cacheTtlSeconds ?? GEOIP_CACHE_TTL_SECONDS;
   const failureTtl = options.failureTtlSeconds ?? GEOIP_FAILURE_TTL_SECONDS;
+  const deadlineMs = options.deadlineMs ?? GEOIP_DEADLINE_MS;
+  const startedAt = now();
   const result = new Map<string, string>();
   const pending: string[] = [];
 
@@ -145,6 +154,11 @@ export async function createGeoIpLookup(options: GeoIpLookupOptions): Promise<Ge
   const queue = [...pending];
   const runners = Array.from({ length: Math.min(GEOIP_CONCURRENCY, queue.length) }, async () => {
     for (let ip = queue.shift(); ip !== undefined; ip = queue.shift()) {
+      // 超总预算就不再发起新查询：本次按查不到处理，也不写缓存，下次请求再试
+      if (now() - startedAt > deadlineMs) {
+        result.set(ip, "");
+        continue;
+      }
       const code = await fetchCountryCode(ip, fetchImpl);
       result.set(ip, code);
       const ttl = code ? successTtl : failureTtl;
